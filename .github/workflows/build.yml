@@ -18,6 +18,11 @@ jobs:
           RUN sudo apt-get update && \
               sudo apt-get install -y openjdk-17-jdk && \
               sudo rm -rf /var/lib/apt/lists/*
+          
+          # نصب مجدد Buildozer و اطمینان از قرارگیری در PATH
+          RUN pip3 install --upgrade pip && \
+              pip3 install buildozer cython==0.29.33 && \
+              ln -sf /usr/local/bin/buildozer /usr/bin/buildozer
           EOF
           docker build -t custom-buildozer -f Dockerfile.custom .
 
@@ -27,7 +32,7 @@ jobs:
             -v "${{ github.workspace }}:/home/user/hostcwd" \
             -w /home/user/hostcwd \
             custom-buildozer \
-            buildozer android debug
+            bash -c "python3 -m buildozer android debug"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
