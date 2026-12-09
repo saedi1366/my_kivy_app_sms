@@ -13,7 +13,7 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Prepare Android SDK and Build APK
+      - name: Build APK
         run: |
           docker run --rm \
             --entrypoint /bin/bash \
@@ -23,9 +23,13 @@ jobs:
             -c '
               set -e
 
+              echo "Checking Buildozer configuration..."
+
+              grep -n "^\[buildozer\]" buildozer.spec
+
               echo "Preparing Android SDK..."
 
-              buildozer android update || true
+              buildozer android update
 
               SDK=/home/user/.buildozer/android/platform/android-sdk
 
@@ -36,15 +40,13 @@ jobs:
                 exit 1
               fi
 
-              echo "Installing stable Android tools..."
+              echo "Installing Android Build Tools..."
 
               yes | "$SDKMANAGER" \
                 --sdk_root="$SDK" \
                 "platform-tools" \
                 "platforms;android-35" \
                 "build-tools;35.0.0"
-
-              sed -i "/^\[buildozer\]/i android.skip_update = True" buildozer.spec
 
               echo "Building APK..."
 
