@@ -14,12 +14,12 @@ jobs:
           cat > Dockerfile.custom <<'EOF'
           FROM kivy/buildozer:latest
           
-          # نصب Java 17 و ابزارهای مورد نیاز
+          # نصب Java 17
           RUN apt-get update && \
               apt-get install -y openjdk-17-jdk && \
               rm -rf /var/lib/apt/lists/*
           
-          # نصب مجدد Buildozer
+          # نصب Buildozer
           RUN pip3 install --upgrade pip && \
               pip3 install buildozer cython==0.29.33
           EOF
@@ -36,14 +36,25 @@ jobs:
               # مسیر SDK که Buildozer استفاده می‌کند
               SDK=/root/.buildozer/android/platform/android-sdk
               
-              # پذیرش مجوزها و نصب build-tools
-              if [ -d "$SDK" ]; then
-                echo "نصب build-tools..."
-                yes | $SDK/tools/bin/sdkmanager --sdk_root=$SDK --licenses 2>/dev/null || true
-                yes | $SDK/tools/bin/sdkmanager --sdk_root=$SDK "build-tools;30.0.3" 2>/dev/null || true
+              # 1. نصب build-tools پایدار و پذیرش مجوزها قبل از اجرای Buildozer
+              if [ ! -d "$SDK/build-tools" ]; then
+                echo "نصب build-tools 35.0.0..."
+                mkdir -p $SDK
+                # دانلود command-line tools در صورت نیاز
+                if [ ! -f "$SDK/cmdline-tools/latest/bin/sdkmanager" ]; then
+                  mkdir -p $SDK/cmdline-tools
+                  cd $SDK/cmdline-tools
+                  wget -q https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -O tools.zip
+                  unzip -q tools.zip
+                  mv cmdline-tools latest
+                  rm tools.zip
+                fi
+                # پذیرش مجوزها و نصب build-tools
+                yes | $SDK/cmdline-tools/latest/bin/sdkmanager --sdk_root=$SDK --licenses > /dev/null 2>&1 || true
+                yes | $SDK/cmdline-tools/latest/bin/sdkmanager --sdk_root=$SDK "build-tools;35.0.0" > /dev/null 2>&1 || true
               fi
               
-              # اجرای Buildozer
+              # 2. اجرای Buildozer
               python3 -m buildozer android debug
             '
 
