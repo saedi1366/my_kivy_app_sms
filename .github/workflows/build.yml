@@ -23,32 +23,13 @@ jobs:
             -c '
               set -e
 
-              echo "Checking Buildozer configuration..."
+              echo "Fixing Buildozer root setting..."
 
-              grep -n "^\[buildozer\]" buildozer.spec
+              sed -i "s/^warn_on_root[[:space:]]*=.*/warn_on_root = 0/" buildozer.spec
 
-              echo "Preparing Android SDK..."
+              grep -n "warn_on_root" buildozer.spec
 
-              buildozer android update
-
-              SDK=/home/user/.buildozer/android/platform/android-sdk
-
-              SDKMANAGER=$(find "$SDK" -type f -name sdkmanager | head -n 1)
-
-              if [ -z "$SDKMANAGER" ]; then
-                echo "ERROR: sdkmanager not found"
-                exit 1
-              fi
-
-              echo "Installing Android Build Tools..."
-
-              yes | "$SDKMANAGER" \
-                --sdk_root="$SDK" \
-                "platform-tools" \
-                "platforms;android-35" \
-                "build-tools;35.0.0"
-
-              echo "Building APK..."
+              echo "Starting APK build..."
 
               buildozer android debug
             '
