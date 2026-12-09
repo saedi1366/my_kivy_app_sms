@@ -3,20 +3,24 @@ on: [push, workflow_dispatch]
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # این خط کلیدی است: پین کردن نسخه اوبونتو به 24.04
+    runs-on: ubuntu-24.04
+    
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Build APK with Buildozer
-        uses: digreatbrian/buildozer-action@v2
+      - name: Build with Buildozer
+        uses: ArtemSBulgakov/buildozer-action@v1
+        id: buildozer
         with:
-          python-version: 3.11
-          buildozer-cmd: buildozer android debug
+          workdir: .
+          buildozer_version: stable
+          image: kivy/buildozer:stable
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: kivy-apk
-          path: bin/*.apk
+          path: ${{ steps.buildozer.outputs.filename }}
           if-no-files-found: error
