@@ -607,7 +607,8 @@ class SmsApp(App):
             self.set_status("ارسال پیامک فقط در نسخه اندروید فعال است.")
             return
         try:
-            SmsManager = __import__("jnius").autoclass("android.telephony.SmsManager")
+            from jnius import autoclass
+            SmsManager = autoclass("android.telephony.SmsManager")
             manager = SmsManager.getDefault()
             parts = manager.divideMessage(message)
             if parts is not None and parts.size() > 1:
@@ -704,7 +705,7 @@ class SmsApp(App):
             request_permissions(required, self.permission_result)
         except Exception as exc:
             self.set_status("خطای درخواست مجوز: " + str(exc))
-
+            
     def permission_result(self, permissions, grants):
         denied = [p for p, granted in zip(permissions, grants) if not granted]
         if denied:
@@ -712,10 +713,11 @@ class SmsApp(App):
             return
         self.permission_ready = True
         self.set_status("مجوزها تأیید شدند؛ در حال خواندن پیام‌ها و مخاطبین…")
-        Clock.schedule_once(lambda dt: self.load_contacts_android(), 0.2)
-        Clock.schedule_once(lambda dt: self.load_sms_android(), 0.4)
-        Clock.schedule_once(lambda dt: self.start_receiver(), 1.0)
-
+        import threading
+        threading.Thread(target=self.load_contacts_android, daemon=True).start()
+        threading.Thread(target=self.load_sms_android, daemon=True).start()
+        Clock.schedule_once(lambda dt: self.start_receiver(), 2.0)
+        
     def start_receiver(self):
         if not ANDROID_READY or self.receiver_started:
             return
