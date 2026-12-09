@@ -3,22 +3,20 @@ on: [push, workflow_dispatch]
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Build with Buildozer
-        uses: ArtemSBulgakov/buildozer-action@v1
-        id: buildozer
+      - name: Build APK with Buildozer
+        uses: digreatbrian/buildozer-action@v2
         with:
-          workdir: .
-          buildozer_version: stable
-          # کلید حل مشکل: استفاده از تگ stable به جای latest
-          image: kivy/buildozer:stable
+          python-version: 3.11
+          buildozer-cmd: buildozer android debug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: kivy-apk
-          path: ${{ steps.buildozer.outputs.filename }}
+          path: bin/*.apk
+          if-no-files-found: error
