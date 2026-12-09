@@ -3,6 +3,7 @@ title = SmsMessenger
 package.name = smsmessenger
 package.domain = org.example
 
+android.skip_update = True
 source.dir = .
 source.include_exts = py,png,jpg,jpeg,kv,atlas,ttf,json
 
