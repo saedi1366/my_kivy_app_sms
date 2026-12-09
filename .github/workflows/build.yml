@@ -13,81 +13,65 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Prepare SDK and Build APK
+      - name: Create Build Script
+        run: |
+          cat > build-in-docker.sh <<'BUILD_SCRIPT'
+          #!/bin/bash
+          set -e
+
+          echo "STEP 1: Initializing Android SDK..."
+
+          buildozer android debug || true
+
+          SDK="$HOME/.buildozer/android/platform/android-sdk"
+
+          echo "STEP 2: Finding SDK Manager..."
+
+          SDKMANAGER=$(find "$SDK" -type f -name sdkmanager 2>/dev/null | head -n 1 || true)
+
+          if [ -z "$SDKMANAGER" ]; then
+              echo "ERROR: SDK Manager was not initialized"
+              exit 1
+          fi
+
+          echo "STEP 3: Installing stable Build Tools..."
+
+          yes | "$SDKMANAGER" \
+              --channel=0 \
+              --sdk_root="$SDK" \
+              "platform-tools" \
+              "platforms;android-35" \
+              "build-tools;35.0.0"
+
+          echo "STEP 4: Checking AIDL..."
+
+          if [ ! -x "$SDK/build-tools/35.0.0/aidl" ]; then
+              echo "ERROR: AIDL was not installed"
+              exit 1
+          fi
+
+          echo "AIDL installation successful"
+
+          echo "STEP 5: Configuring Buildozer..."
+
+          sed -i '/^android.skip_update[[:space:]]*=/d' buildozer.spec
+          sed -i '/^\[app\]$/a android.skip_update = True' buildozer.spec
+
+          echo "STEP 6: Building APK..."
+
+          buildozer android debug
+
+          echo "BUILD COMPLETED"
+          BUILD_SCRIPT
+
+      - name: Build APK
         run: |
           docker run --rm \
             --entrypoint /bin/bash \
             -v "${{ github.workspace }}:/home/user/hostcwd" \
             -w /home/user/hostcwd \
             ghcr.io/kivy/buildozer:latest \
-            -c '
-              set -e
-
-              echo "STEP 1: Initializing Android SDK..."
-
-              buildozer android debug || true
-
-              SDK="$HOME/.buildozer/android/platform/android-sdk"
-
-              echo "STEP 2: Finding SDK Manager..."
-
-              SDKMANAGER=$(find "$SDK" -type f -name sdkmanager 2>/dev/null | head -n 1 || true)
-
-              if [ -z "$SDKMANAGER" ]; then
-                echo "ERROR: SDK Manager was not initialized"
-                exit 1
-              fi
-
-              echo "STEP 3: Installing stable Build Tools 35.0.0..."
-
-              yes | "$SDKMANAGER" \
-                --channel=0 \
-                --sdk_root="$SDK" \
-                "platform-tools" \
-                "platforms;android-35" \
-                "build-tools;35.0.0"
-
-              echo "STEP 4: Checking AIDL..."
-
-              if [ ! -x "$SDK/build-tools/35.0.0/aidl" ]; then
-                echo "ERROR: AIDL was not installed"
-                exit 1
-              fi
-
-              echo "AIDL installation successful"
-
-              echo "STEP 5: Disabling automatic SDK updates..."
-
-              python - << "PY"
-              from pathlib import Path
-              import re
-
-              path = Path("buildozer.spec")
-              content = path.read_text()
-
-              content = re.sub(
-                  r"(?m)^android\.skip_update\s*=.*\n?",
-                  "",
-                  content
-              )
-
-              content = content.replace(
-                  "[app]",
-                  "[app]\nandroid.skip_update = True",
-                  1
-              )
-
-              path.write_text(content)
-
-              print("SDK update setting configured")
-              PY
-
-              echo "STEP 6: Building APK..."
-
-              buildozer android debug
-
-              echo "BUILD COMPLETED"
-            '
+            /bin/bash /home/user/hostcwd/build-in-docker.sh
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
