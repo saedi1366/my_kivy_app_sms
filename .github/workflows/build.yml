@@ -14,12 +14,10 @@ jobs:
           cat > Dockerfile.custom <<'EOF'
           FROM kivy/buildozer:latest
           
-          # نصب Java 17، curl و unzip
           RUN apt-get update && \
               apt-get install -y openjdk-17-jdk curl unzip && \
               rm -rf /var/lib/apt/lists/*
           
-          # نصب Buildozer
           RUN pip3 install --upgrade pip && \
               pip3 install buildozer cython==0.29.33
           EOF
@@ -48,13 +46,21 @@ jobs:
                 yes | $SDK/cmdline-tools/latest/bin/sdkmanager --sdk_root=$SDK "build-tools;35.0.0" > /dev/null 2>&1 || true
               fi
               
-              # 2. تنظیم warn_on_root در buildozer.spec برای جلوگیری از پرسیدن سوال
-              sed -i "/^\[buildozer\]/,/^\[/ s/^warn_on_root.*/warn_on_root = 0/" buildozer.spec
-              if ! grep -q "^warn_on_root" buildozer.spec; then
-                sed -i "/^\[buildozer\]/a warn_on_root = 0" buildozer.spec
+              # 2. برگشتن به پوشه اصلی پروژه (کلید حل مشکل)
+              cd /home/user/hostcwd
+              
+              # 3. تنظیم warn_on_root در buildozer.spec
+              if [ -f "buildozer.spec" ]; then
+                sed -i "/^\[buildozer\]/,/^\[/ s/^warn_on_root.*/warn_on_root = 0/" buildozer.spec
+                if ! grep -q "^warn_on_root" buildozer.spec; then
+                  sed -i "/^\[buildozer\]/a warn_on_root = 0" buildozer.spec
+                fi
+              else
+                echo "ERROR: buildozer.spec not found!"
+                exit 1
               fi
               
-              # 3. اجرای Buildozer
+              # 4. اجرای Buildozer
               python3 -m buildozer android debug
             '
 
