@@ -6,16 +6,16 @@ package.name = smsmessenger
 package.domain = org.example
 
 source.dir = .
-source.include_exts = py,png,jpg,jpeg,kv,atlas,ttf
+source.include_exts = py,png,jpg,jpeg,kv,atlas,ttf,json
 
 version = 1.0
 
-requirements = python3,kivy,pyjnius,plyer
+requirements = python3,kivy,pyjnius,plyer,arabic-reshaper,python-bidi
 
 orientation = portrait
 fullscreen = 0
 
-android.permissions = READ_SMS, RECEIVE_SMS, SEND_SMS, WRITE_SMS, BROADCAST_SMS, POST_NOTIFICATIONS
+android.permissions = READ_SMS,RECEIVE_SMS,SEND_SMS
 
 android.api = 35
 android.minapi = 21
