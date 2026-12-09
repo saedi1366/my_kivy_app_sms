@@ -14,7 +14,7 @@ jobs:
           cat > Dockerfile.custom <<'EOF'
           FROM kivy/buildozer:latest
           
-          # نصب Java 17 از مخازن رسمی اوبونتو (بدون PPA)
+          # نصب Java 17 و ابزارهای مورد نیاز
           RUN apt-get update && \
               apt-get install -y openjdk-17-jdk && \
               rm -rf /var/lib/apt/lists/*
@@ -32,7 +32,20 @@ jobs:
             -w /home/user/hostcwd \
             --entrypoint /bin/sh \
             custom-buildozer \
-            -c "python3 -m buildozer android debug"
+            -c '
+              # مسیر SDK که Buildozer استفاده می‌کند
+              SDK=/root/.buildozer/android/platform/android-sdk
+              
+              # پذیرش مجوزها و نصب build-tools
+              if [ -d "$SDK" ]; then
+                echo "نصب build-tools..."
+                yes | $SDK/tools/bin/sdkmanager --sdk_root=$SDK --licenses 2>/dev/null || true
+                yes | $SDK/tools/bin/sdkmanager --sdk_root=$SDK "build-tools;30.0.3" 2>/dev/null || true
+              fi
+              
+              # اجرای Buildozer
+              python3 -m buildozer android debug
+            '
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
