@@ -32,26 +32,37 @@ jobs:
             custom-buildozer \
             -c '
               cd /home/user/hostcwd
+              SDK=/root/.buildozer/android/platform/android-sdk
               
-              # 1. تنظیم buildozer.spec
-              if [ -f "buildozer.spec" ]; then
-                # غیرفعال کردن هشدار root
-                sed -i "/^\[buildozer\]/,/^\[/ s/^warn_on_root.*/warn_on_root = 0/" buildozer.spec
-                if ! grep -q "^warn_on_root" buildozer.spec; then
-                  sed -i "/^\[buildozer\]/a warn_on_root = 0" buildozer.spec
-                fi
-                
-                # اجازه دادن به Buildozer برای آپدیت SDK
-                sed -i "s/^android.skip_update.*/android.skip_update = False/" buildozer.spec
-                if ! grep -q "^android.skip_update" buildozer.spec; then
-                  sed -i "/^\[app\]/a android.skip_update = False" buildozer.spec
-                fi
-              else
-                echo "ERROR: buildozer.spec not found!"
-                exit 1
+              # 1. نصب build-tools پایدار 35.0.0 از قبل
+              echo "نصب build-tools 35.0.0..."
+              mkdir -p $SDK/cmdline-tools
+              cd $SDK/cmdline-tools
+              curl -sL -o tools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+              unzip -q tools.zip
+              mv cmdline-tools latest
+              rm tools.zip
+              
+              # پذیرش مجوزها و نصب build-tools پایدار
+              yes | $SDK/cmdline-tools/latest/bin/sdkmanager --sdk_root=$SDK --licenses > /dev/null 2>&1 || true
+              yes | $SDK/cmdline-tools/latest/bin/sdkmanager --sdk_root=$SDK "build-tools;35.0.0" > /dev/null 2>&1 || true
+              
+              # 2. برگشتن به پوشه اصلی و تنظیم buildozer.spec
+              cd /home/user/hostcwd
+              
+              # غیرفعال کردن هشدار root
+              sed -i "/^\[buildozer\]/,/^\[/ s/^warn_on_root.*/warn_on_root = 0/" buildozer.spec
+              if ! grep -q "^warn_on_root" buildozer.spec; then
+                sed -i "/^\[buildozer\]/a warn_on_root = 0" buildozer.spec
               fi
               
-              # 2. اجرای Buildozer (خودش SDK را نصب و آپدیت می‌کند)
+              # فعال کردن skip_update تا Buildozer دست به آپدیت نزند
+              sed -i "s/^android.skip_update.*/android.skip_update = True/" buildozer.spec
+              if ! grep -q "^android.skip_update" buildozer.spec; then
+                sed -i "/^\[app\]/a android.skip_update = True" buildozer.spec
+              fi
+              
+              # 3. اجرای Buildozer
               python3 -m buildozer android debug
             '
 
