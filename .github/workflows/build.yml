@@ -15,14 +15,13 @@ jobs:
           FROM kivy/buildozer:latest
           
           # نصب Java 17 از مخازن رسمی اوبونتو (بدون PPA)
-          RUN sudo apt-get update && \
-              sudo apt-get install -y openjdk-17-jdk && \
-              sudo rm -rf /var/lib/apt/lists/*
+          RUN apt-get update && \
+              apt-get install -y openjdk-17-jdk && \
+              rm -rf /var/lib/apt/lists/*
           
-          # نصب مجدد Buildozer و اطمینان از قرارگیری در PATH
+          # نصب مجدد Buildozer
           RUN pip3 install --upgrade pip && \
-              pip3 install buildozer cython==0.29.33 && \
-              ln -sf /usr/local/bin/buildozer /usr/bin/buildozer
+              pip3 install buildozer cython==0.29.33
           EOF
           docker build -t custom-buildozer -f Dockerfile.custom .
 
@@ -31,8 +30,9 @@ jobs:
           docker run --rm \
             -v "${{ github.workspace }}:/home/user/hostcwd" \
             -w /home/user/hostcwd \
+            --entrypoint /bin/sh \
             custom-buildozer \
-            bash -c "python3 -m buildozer android debug"
+            -c "python3 -m buildozer android debug"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
