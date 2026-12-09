@@ -12,7 +12,7 @@ jobs:
       - name: Build custom Docker image
         run: |
           cat > Dockerfile.custom <<'EOF'
-          FROM kivy/buildozer:stable
+          FROM kivy/buildozer:latest
           
           # نصب Java 17 از مخازن رسمی اوبونتو (بدون PPA)
           RUN sudo apt-get update && \
