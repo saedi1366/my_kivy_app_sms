@@ -1,52 +1,141 @@
 
+import os
+import json
+import time
+
 from kivy.app import App
+from kivy.lang import Builder
+from kivy.clock import Clock
+from kivy.utils import platform
+from kivy.core.text import LabelBase
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.label import Label
 from kivy.uix.button import Button
 from kivy.uix.textinput import TextInput
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.tabbedpanel import TabbedPanel, TabbedPanelItem
-from kivy.clock import Clock
-from kivy.utils import platform
 
-# ================= تنظیمات =================
+# ================ فونت و فارسی‌سازی ================
 
-SPAM_KEYWORDS = [
-    'تبلیغ', 'تخفیف', 'فروش', 'حراج', 'کد تخفیف',
-    'لغو ۱۱', 'لغو11', 'هدیه', 'جشنواره', 'برنده',
-    'قرعه‌کشی', 'شارژ رایگان', 'اینترنت رایگان',
-    'وام', 'سود', 'سرمایه‌گذاری', 'ثبت‌نام',
-    'فرصت شغلی'
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+FONT_PATH = os.path.join(BASE_DIR, "Vazirmatn-Regular.ttf")
+
+try:
+    LabelBase.register(
+        name="Vazirmatn",
+        fn_regular=FONT_PATH
+    )
+    FONT_READY = os.path.exists(FONT_PATH)
+except Exception:
+    FONT_READY = False
+
+try:
+    import arabic_reshaper
+    from bidi.algorithm import get_display
+
+    def fa(text):
+        text = str(text)
+        return get_display(arabic_reshaper.reshape(text))
+
+except Exception:
+    def fa(text):
+        return str(text)
+
+
+FONT = "Vazirmatn" if FONT_READY else "Roboto"
+
+# ================ تنظیمات ذخیره‌سازی ================
+
+DEFAULT_KEYWORDS = [
+    "تبلیغ", "تخفیف", "فروش", "حراج",
+    "کد تخفیف", "لغو ۱۱", "لغو11",
+    "هدیه", "جشنواره", "برنده",
+    "قرعه‌کشی", "شارژ رایگان",
+    "اینترنت رایگان", "وام", "سود",
+    "سرمایه‌گذاری", "ثبت‌نام", "فرصت شغلی"
 ]
 
-received_messages = []
+PASSWORD = "1234"
 
-# ================= اجزای اندروید =================
+received_messages = []
+spam_count = 0
+
+
+def data_directory():
+    if platform == "android":
+        try:
+            from android.storage import app_storage_path
+            return app_storage_path()
+        except Exception:
+            pass
+    return BASE_DIR
+
+
+DATA_DIR = data_directory()
+DATA_FILE = os.path.join(DATA_DIR, "sms_data.json")
+
+
+def load_data():
+    try:
+        with open(DATA_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+
+        keywords = data.get("keywords", DEFAULT_KEYWORDS)
+        messages = data.get("messages", [])
+
+        return keywords, messages
+
+    except Exception:
+        return list(DEFAULT_KEYWORDS), []
+
+
+def save_data():
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+
+        data = {
+            "keywords": SPAM_KEYWORDS,
+            "messages": received_messages[-200:]
+        }
+
+        temp_file = DATA_FILE + ".tmp"
+
+        with open(temp_file, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+
+        os.replace(temp_file, DATA_FILE)
+
+    except Exception as e:
+        print("Save error:", e)
+
+
+SPAM_KEYWORDS, received_messages = load_data()
+
+# ================ اندروید ================
 
 ANDROID_READY = False
+receiver = None
+receiver_started = False
+mActivity = None
+SmsMessage = None
 
-if platform == 'android':
+if platform == "android":
     try:
-        from android.permissions import request_permissions, Permission
+        from android.permissions import (
+            request_permissions,
+            Permission
+        )
         from android.broadcast import BroadcastReceiver
         from jnius import autoclass
 
         PythonActivity = autoclass(
-            'org.kivy.android.PythonActivity'
+            "org.kivy.android.PythonActivity"
         )
 
         mActivity = PythonActivity.mActivity
 
         SmsMessage = autoclass(
-            'android.telephony.SmsMessage'
-        )
-
-        ContentValues = autoclass(
-            'android.content.ContentValues'
-        )
-
-        Telephony = autoclass(
-            'android.provider.Telephony'
+            "android.telephony.SmsMessage"
         )
 
         ANDROID_READY = True
@@ -55,157 +144,384 @@ if platform == 'android':
         print("Android initialization error:", e)
 
 
-# ================= برنامه اصلی =================
+# ================ ابزارهای رابط کاربری ================
+
+def make_label(text, height=None, size=16, color=(0.12, 0.15, 0.2, 1)):
+    widget = Label(
+        text=fa(text),
+        font_name=FONT,
+        font_size=size,
+        color=color,
+        halign="right",
+        valign="middle"
+    )
+
+    if height is not None:
+        widget.size_hint_y = None
+        widget.height = height
+
+    widget.bind(size=lambda obj, value: setattr(obj, "text_size", value))
+    return widget
+
+
+def make_button(text, callback, height=48):
+    btn = Button(
+        text=fa(text),
+        font_name=FONT,
+        font_size=16,
+        size_hint_y=None,
+        height=height
+    )
+    btn.bind(on_release=callback)
+    return btn
+
+
+def make_input(hint, multiline=False, height=48):
+    return TextInput(
+        hint_text=fa(hint),
+        font_name=FONT,
+        font_size=16,
+        multiline=multiline,
+        halign="right",
+        size_hint_y=None,
+        height=height,
+        padding=(10, 12)
+    )
+
+
+# ================ برنامه اصلی ================
 
 class SmsApp(App):
 
     def build(self):
-
-        self.title = 'پیام‌رسان هوشمند'
-
+        self.title = "پیام‌رسان هوشمند"
         self.receiver = None
-        self.receiver_started = False
+        self.settings_unlocked = False
 
-        self.layout = BoxLayout(
-            orientation='vertical',
-            padding=10,
-            spacing=5
+        root = BoxLayout(
+            orientation="vertical",
+            padding=8,
+            spacing=6
         )
 
-        self.status_label = Label(
-            text='در حال راه‌اندازی...',
-            size_hint_y=None,
-            height=55,
-            halign='center'
+        self.status_label = make_label(
+            "در حال راه‌اندازی برنامه...",
+            height=48,
+            size=14
         )
-
-        self.layout.add_widget(self.status_label)
+        root.add_widget(self.status_label)
 
         self.tabs = TabbedPanel(
-            do_default_tab=False
+            do_default_tab=False,
+            tab_width=120
         )
 
-        self.tabs.tab_width = 150
+        inbox_tab = TabbedPanelItem(text=fa("پیام‌ها"))
+        send_tab = TabbedPanelItem(text=fa("ارسال"))
+        settings_tab = TabbedPanelItem(text=fa("تنظیمات"))
 
-        # تب پیام‌ها
-        inbox_tab = TabbedPanelItem(
-            text='📥 پیام‌ها'
-        )
+        self.build_inbox(inbox_tab)
+        self.build_send(send_tab)
+        self.build_settings(settings_tab)
 
-        self._build_inbox_tab(inbox_tab)
         self.tabs.add_widget(inbox_tab)
-
-        # تب ارسال
-        send_tab = TabbedPanelItem(
-            text='✉️ ارسال'
-        )
-
-        self._build_send_tab(send_tab)
         self.tabs.add_widget(send_tab)
+        self.tabs.add_widget(settings_tab)
 
-        self.layout.add_widget(self.tabs)
+        root.add_widget(self.tabs)
 
-        return self.layout
+        return root
 
-    # ================= تب پیام‌ها =================
+    # ================ صندوق پیام‌ها ================
 
-    def _build_inbox_tab(self, tab):
-
+    def build_inbox(self, tab):
         layout = BoxLayout(
-            orientation='vertical',
-            padding=5,
-            spacing=5
+            orientation="vertical",
+            padding=6,
+            spacing=6
         )
-
-        scroll = ScrollView()
 
         self.msg_list = BoxLayout(
-            orientation='vertical',
+            orientation="vertical",
             size_hint_y=None,
             spacing=5
         )
 
         self.msg_list.bind(
-            minimum_height=self.msg_list.setter('height')
+            minimum_height=self.msg_list.setter("height")
         )
 
+        scroll = ScrollView()
         scroll.add_widget(self.msg_list)
         layout.add_widget(scroll)
 
-        refresh_btn = Button(
-            text='🔄 بازخوانی لیست',
-            size_hint_y=None,
-            height=45
+        layout.add_widget(
+            make_button("بازخوانی پیام‌ها", self.refresh_inbox)
         )
-
-        refresh_btn.bind(
-            on_release=self.refresh_inbox
-        )
-
-        layout.add_widget(refresh_btn)
 
         tab.add_widget(layout)
-
         self.refresh_inbox()
 
-    # ================= تب ارسال =================
+    def refresh_inbox(self, *args):
+        self.msg_list.clear_widgets()
 
-    def _build_send_tab(self, tab):
+        if not received_messages:
+            self.msg_list.add_widget(
+                make_label(
+                    "هنوز پیام عادی دریافت نشده است.",
+                    height=55
+                )
+            )
+            return
 
+        for item in reversed(received_messages[-50:]):
+            sender = item.get("sender", "")
+            body = item.get("body", "")
+
+            card = BoxLayout(
+                orientation="vertical",
+                size_hint_y=None,
+                height=100,
+                padding=8,
+                spacing=3
+            )
+
+            card.add_widget(
+                make_label("فرستنده: " + sender, height=35, size=14)
+            )
+
+            card.add_widget(
+                make_label(body, height=60, size=15)
+            )
+
+            self.msg_list.add_widget(card)
+
+    # ================ ارسال پیامک ================
+
+    def build_send(self, tab):
         layout = BoxLayout(
-            orientation='vertical',
-            padding=10,
+            orientation="vertical",
+            padding=12,
             spacing=10
         )
 
-        self.recipient_input = TextInput(
-            hint_text='شماره گیرنده',
-            multiline=False,
-            size_hint_y=None,
-            height=45
-        )
-
-        self.message_input = TextInput(
-            hint_text='متن پیامک',
-            multiline=True,
-            size_hint_y=None,
-            height=120
-        )
-
-        send_btn = Button(
-            text='📤 ارسال پیامک',
-            size_hint_y=None,
-            height=55
-        )
-
-        send_btn.bind(
-            on_release=self.send_sms
-        )
-
         layout.add_widget(
-            Label(
-                text='ارسال پیامک جدید:',
-                size_hint_y=None,
-                height=30
-            )
+            make_label("ارسال پیامک جدید", height=40, size=18)
+        )
+
+        self.recipient_input = make_input(
+            "شماره گیرنده",
+            multiline=False
+        )
+
+        self.message_input = make_input(
+            "متن پیامک را بنویسید",
+            multiline=True,
+            height=150
         )
 
         layout.add_widget(self.recipient_input)
         layout.add_widget(self.message_input)
-        layout.add_widget(send_btn)
+
+        layout.add_widget(
+            make_button("ارسال پیامک", self.send_sms, 55)
+        )
 
         tab.add_widget(layout)
 
-    # ================= شروع برنامه =================
+    def send_sms(self, instance):
+        if platform != "android":
+            self.set_status("ارسال پیامک فقط در اندروید امکان‌پذیر است.")
+            return
+
+        recipient = self.recipient_input.text.strip()
+        message = self.message_input.text.strip()
+
+        if not recipient or not message:
+            self.set_status("شماره و متن پیام را وارد کنید.")
+            return
+
+        try:
+            from plyer import sms
+
+            sms.send(
+                recipient=recipient,
+                message=message
+            )
+
+            self.set_status("درخواست ارسال پیامک ثبت شد.")
+            self.message_input.text = ""
+
+        except Exception as e:
+            self.set_status("خطا در ارسال: " + str(e))
+
+    # ================ تنظیمات ================
+
+    def build_settings(self, tab):
+        self.settings_layout = BoxLayout(
+            orientation="vertical",
+            padding=10,
+            spacing=8
+        )
+
+        self.settings_layout.add_widget(
+            make_label("تنظیمات برنامه", height=45, size=19)
+        )
+
+        self.settings_layout.add_widget(
+            make_label(
+                "برای ورود به تنظیمات، رمز عبور را وارد کنید.",
+                height=45
+            )
+        )
+
+        self.password_input = make_input(
+            "رمز عبور",
+            multiline=False
+        )
+        self.password_input.password = True
+
+        self.settings_layout.add_widget(self.password_input)
+
+        self.settings_layout.add_widget(
+            make_button("ورود به تنظیمات", self.unlock_settings)
+        )
+
+        tab.add_widget(self.settings_layout)
+
+    def unlock_settings(self, instance):
+        if self.password_input.text != PASSWORD:
+            self.set_status("رمز عبور اشتباه است.")
+            self.password_input.text = ""
+            return
+
+        self.settings_unlocked = True
+        self.password_input.text = ""
+        self.show_keyword_settings()
+
+    def show_keyword_settings(self):
+        self.settings_layout.clear_widgets()
+
+        self.settings_layout.add_widget(
+            make_label("مدیریت کلمات تبلیغاتی", height=45, size=18)
+        )
+
+        self.keyword_input = make_input(
+            "کلمه تبلیغاتی جدید",
+            multiline=False
+        )
+        self.settings_layout.add_widget(self.keyword_input)
+
+        self.settings_layout.add_widget(
+            make_button("افزودن کلمه", self.add_keyword)
+        )
+
+        self.keyword_list = BoxLayout(
+            orientation="vertical",
+            size_hint_y=None,
+            spacing=4
+        )
+        self.keyword_list.bind(
+            minimum_height=self.keyword_list.setter("height")
+        )
+
+        scroll = ScrollView()
+        scroll.add_widget(self.keyword_list)
+        self.settings_layout.add_widget(scroll)
+
+        self.settings_layout.add_widget(
+            make_button("قفل کردن تنظیمات", self.lock_settings)
+        )
+
+        self.refresh_keywords()
+
+    def refresh_keywords(self):
+        self.keyword_list.clear_widgets()
+
+        for keyword in SPAM_KEYWORDS:
+            row = BoxLayout(
+                orientation="horizontal",
+                size_hint_y=None,
+                height=42,
+                spacing=5
+            )
+
+            row.add_widget(
+                make_label(keyword, size=14)
+            )
+
+            btn = Button(
+                text=fa("حذف"),
+                font_name=FONT,
+                size_hint_x=None,
+                width=70
+            )
+
+            btn.bind(
+                on_release=lambda instance, word=keyword:
+                self.remove_keyword(word)
+            )
+
+            row.add_widget(btn)
+            self.keyword_list.add_widget(row)
+
+    def add_keyword(self, instance):
+        keyword = self.keyword_input.text.strip()
+
+        if not keyword:
+            self.set_status("ابتدا یک کلمه وارد کنید.")
+            return
+
+        if keyword in SPAM_KEYWORDS:
+            self.set_status("این کلمه قبلاً ثبت شده است.")
+            return
+
+        SPAM_KEYWORDS.append(keyword)
+        self.keyword_input.text = ""
+
+        save_data()
+        self.refresh_keywords()
+
+        self.set_status("کلمه جدید اضافه شد.")
+
+    def remove_keyword(self, keyword):
+        if keyword in SPAM_KEYWORDS:
+            SPAM_KEYWORDS.remove(keyword)
+
+        save_data()
+        self.refresh_keywords()
+
+        self.set_status("کلمه حذف شد.")
+
+    def lock_settings(self, instance):
+        self.settings_unlocked = False
+        self.settings_layout.clear_widgets()
+
+        self.settings_layout.add_widget(
+            make_label("تنظیمات قفل شد.", height=50)
+        )
+
+        self.password_input = make_input(
+            "رمز عبور",
+            multiline=False
+        )
+        self.password_input.password = True
+
+        self.settings_layout.add_widget(self.password_input)
+
+        self.settings_layout.add_widget(
+            make_button("ورود به تنظیمات", self.unlock_settings)
+        )
+
+    # ================ دریافت پیامک ================
 
     def on_start(self):
-
-        if platform != 'android':
-            self.status_label.text = 'برنامه در محیط غیراندروید اجرا شده است.'
+        if platform != "android":
+            self.set_status("برنامه در محیط اندروید اجرا نشده است.")
             return
 
         if not ANDROID_READY:
-            self.status_label.text = 'خطا در راه‌اندازی بخش اندروید'
+            self.set_status("راه‌اندازی بخش اندروید ناموفق بود.")
             return
 
         try:
@@ -217,84 +533,66 @@ class SmsApp(App):
 
             request_permissions(
                 permissions,
-                self._on_permission_result
+                self.permission_result
             )
 
         except Exception as e:
-            self.status_label.text = f'خطای مجوزها: {e}'
+            self.set_status("خطای مجوزها: " + str(e))
 
-    # ================= نتیجه مجوزها =================
+    def permission_result(self, permissions, grants):
+        denied = [
+            p for p, granted in zip(permissions, grants)
+            if not granted
+        ]
 
-    def _on_permission_result(self, permissions, grants):
-
-        try:
-            denied = [
-                p for p, granted in zip(permissions, grants)
-                if not granted
-            ]
-
-            if denied:
-                self.status_label.text = (
-                    'مجوزهای لازم تأیید نشدند:\n'
-                    + ', '.join(denied)
-                )
-                return
-
-            self.status_label.text = '✅ مجوزها تأیید شدند'
-
-            Clock.schedule_once(
-                lambda dt: self._start_receiver(),
-                1
-            )
-
-        except Exception as e:
-            self.status_label.text = f'خطای بررسی مجوز: {e}'
-
-    # ================= دریافت پیامک =================
-
-    def _start_receiver(self):
-
-        if platform != 'android' or not ANDROID_READY:
+        if denied:
+            self.set_status("مجوزهای لازم تأیید نشده‌اند.")
             return
 
-        if self.receiver_started:
+        self.set_status("مجوزها تأیید شدند.")
+
+        Clock.schedule_once(
+            lambda dt: self.start_receiver(),
+            1
+        )
+
+    def start_receiver(self):
+        global receiver, receiver_started
+
+        if not ANDROID_READY or receiver_started:
             return
 
         try:
-            self.receiver = BroadcastReceiver(
-                self._on_sms_received,
+            receiver = BroadcastReceiver(
+                self.on_sms_received,
                 actions=[
-                    'android.provider.Telephony.SMS_RECEIVED'
+                    "android.provider.Telephony.SMS_RECEIVED"
                 ]
             )
 
-            self.receiver.start()
-            self.receiver_started = True
+            receiver.start()
+            receiver_started = True
 
-            self.status_label.text = (
-                '✅ دریافت پیامک فعال است'
-            )
+            self.receiver = receiver
+
+            self.set_status("دریافت پیامک فعال است.")
 
         except Exception as e:
-            self.status_label.text = (
-                f'خطا در فعال‌سازی دریافت پیامک: {e}'
-            )
+            self.set_status("خطای دریافت پیامک: " + str(e))
 
-    # ================= توقف دریافت =================
+    def stop_receiver(self):
+        global receiver_started
 
-    def _stop_receiver(self):
-
-        if self.receiver is not None and self.receiver_started:
+        if self.receiver and receiver_started:
             try:
                 self.receiver.stop()
             except Exception as e:
                 print("Receiver stop error:", e)
 
-            self.receiver_started = False
+            receiver_started = False
 
-    # ================= پردازش پیام دریافتی =================
-
-    def _on_sms_received(self, context, intent):
+    def on_sms_received(self, context, intent):
+        global spam_count
 
         try:
             extras = intent.getExtras()
@@ -302,182 +600,73 @@ class SmsApp(App):
             if extras is None:
                 return
 
-            pdus = extras.get('pdus')
+            pdus = extras.get("pdus")
 
             if not pdus:
                 return
 
             for pdu in pdus:
-
                 try:
                     sms = SmsMessage.createFromPdu(pdu)
 
-                    body = sms.getMessageBody()
-                    sender = sms.getOriginatingAddress()
-                    timestamp = sms.getTimestampMillis()
+                    body = sms.getMessageBody() or ""
+                    sender = sms.getOriginatingAddress() or "ناشناس"
 
                     if not body:
                         continue
 
                     is_spam = any(
-                        keyword in body
-                        for keyword in SPAM_KEYWORDS
+                        word.lower() in body.lower()
+                        for word in SPAM_KEYWORDS
                     )
 
                     if is_spam:
+                        spam_count += 1
 
                         Clock.schedule_once(
-                            lambda dt, s=sender:
-                            self._add_status_update(
-                                f'🚫 پیام مشکوک از {s}'
-                            ),
+                            lambda dt:
+                            self.set_status("یک پیام تبلیغاتی شناسایی شد."),
                             0
                         )
 
-                    else:
+                        continue
 
-                        received_messages.append(
-                            (sender, body)
-                        )
+                    received_messages.append({
+                        "sender": str(sender),
+                        "body": str(body),
+                        "time": int(time.time())
+                    })
 
-                        Clock.schedule_once(
-                            lambda dt: self.refresh_inbox(),
-                            0
-                        )
+                    save_data()
+
+                    Clock.schedule_once(
+                        lambda dt: self.refresh_inbox(),
+                        0
+                    )
 
                 except Exception as e:
-                    print("SMS processing error:", e)
+                    print("SMS item error:", e)
 
         except Exception as e:
             print("SMS receiver error:", e)
 
-    # ================= ذخیره پیام در صندوق سیستم =================
+    # ================ وضعیت و چرخه برنامه ================
 
-    def _save_to_inbox(self, address, body, timestamp):
-
-        if platform != 'android' or not ANDROID_READY:
-            return False
-
-        try:
-            resolver = mActivity.getContentResolver()
-
-            values = ContentValues()
-
-            values.put('address', str(address))
-            values.put('body', str(body))
-            values.put('date', int(timestamp))
-            values.put('read', 0)
-            values.put('seen', 0)
-            values.put('type', 1)
-
-            resolver.insert(
-                Telephony.Sms.Inbox.CONTENT_URI,
-                values
-            )
-
-            return True
-
-        except Exception as e:
-            print("SMS database error:", e)
-            return False
-
-    # ================= نمایش وضعیت =================
-
-    def _add_status_update(self, text):
-
-        self.status_label.text = text
-
-    # ================= بازخوانی پیام‌ها =================
-
-    def refresh_inbox(self, *args):
-
-        self.msg_list.clear_widgets()
-
-        if not received_messages:
-
-            self.msg_list.add_widget(
-                Label(
-                    text='هنوز پیام عادی دریافت نشده است.',
-                    size_hint_y=None,
-                    height=50,
-                    color=(0.5, 0.5, 0.5, 1)
-                )
-            )
-
-            return
-
-        for sender, body in reversed(received_messages[-50:]):
-
-            text = f'📞 {sender}\n{body}'
-
-            msg_label = Label(
-                text=text,
-                size_hint_y=None,
-                height=80,
-                halign='right',
-                valign='middle'
-            )
-
-            msg_label.bind(
-                size=msg_label.setter('text_size')
-            )
-
-            self.msg_list.add_widget(msg_label)
-
-    # ================= ارسال پیامک =================
-
-    def send_sms(self, instance):
-
-        if platform != 'android':
-            self.status_label.text = 'ارسال فقط در اندروید امکان‌پذیر است.'
-            return
-
-        recipient = self.recipient_input.text.strip()
-        message = self.message_input.text.strip()
-
-        if not recipient or not message:
-            self.status_label.text = (
-                '❌ شماره و متن پیام را وارد کنید'
-            )
-            return
-
-        try:
-            from plyer import sms
-
-            sms.send(
-                recipient=recipient,
-                message=message
-            )
-
-            self.status_label.text = '✅ درخواست ارسال پیامک انجام شد'
-
-        except Exception as e:
-            self.status_label.text = f'❌ خطای ارسال: {e}'
-
-    # ================= مدیریت وضعیت برنامه =================
+    def set_status(self, text):
+        self.status_label.text = fa(text)
 
     def on_pause(self):
-
-        self._stop_receiver()
+        self.stop_receiver()
         return True
 
     def on_resume(self):
-
-        if platform == 'android' and ANDROID_READY:
-            self._start_receiver()
+        if platform == "android":
+            self.start_receiver()
 
     def on_stop(self):
+        self.stop_receiver()
+        save_data()
 
-        self._stop_receiver()
 
-
-# ================= اجرای برنامه =================
-
-if __name__ == '__main__':
-
-    try:
-        SmsApp().run()
-
-    except Exception as e:
-        print("Application fatal error:", e)
-        raise
+if __name__ == "__main__":
+    SmsApp().run()
