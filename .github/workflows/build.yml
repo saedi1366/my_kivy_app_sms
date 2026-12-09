@@ -31,36 +31,27 @@ jobs:
             --entrypoint /bin/sh \
             custom-buildozer \
             -c '
-              SDK=/root/.buildozer/android/platform/android-sdk
-              
-              # 1. نصب build-tools 35.0.0
-              if [ ! -d "$SDK/build-tools" ]; then
-                echo "نصب build-tools 35.0.0..."
-                mkdir -p $SDK/cmdline-tools
-                cd $SDK/cmdline-tools
-                curl -sL -o tools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
-                unzip -q tools.zip
-                mv cmdline-tools latest
-                rm tools.zip
-                yes | $SDK/cmdline-tools/latest/bin/sdkmanager --sdk_root=$SDK --licenses > /dev/null 2>&1 || true
-                yes | $SDK/cmdline-tools/latest/bin/sdkmanager --sdk_root=$SDK "build-tools;35.0.0" > /dev/null 2>&1 || true
-              fi
-              
-              # 2. برگشتن به پوشه اصلی پروژه (کلید حل مشکل)
               cd /home/user/hostcwd
               
-              # 3. تنظیم warn_on_root در buildozer.spec
+              # 1. تنظیم buildozer.spec
               if [ -f "buildozer.spec" ]; then
+                # غیرفعال کردن هشدار root
                 sed -i "/^\[buildozer\]/,/^\[/ s/^warn_on_root.*/warn_on_root = 0/" buildozer.spec
                 if ! grep -q "^warn_on_root" buildozer.spec; then
                   sed -i "/^\[buildozer\]/a warn_on_root = 0" buildozer.spec
+                fi
+                
+                # اجازه دادن به Buildozer برای آپدیت SDK
+                sed -i "s/^android.skip_update.*/android.skip_update = False/" buildozer.spec
+                if ! grep -q "^android.skip_update" buildozer.spec; then
+                  sed -i "/^\[app\]/a android.skip_update = False" buildozer.spec
                 fi
               else
                 echo "ERROR: buildozer.spec not found!"
                 exit 1
               fi
               
-              # 4. اجرای Buildozer
+              # 2. اجرای Buildozer (خودش SDK را نصب و آپدیت می‌کند)
               python3 -m buildozer android debug
             '
 
