@@ -23,13 +23,11 @@ jobs:
             -c '
               set -e
 
-              echo "Fixing Buildozer root setting..."
+              echo "Checking Buildozer..."
 
-              sed -i "s/^warn_on_root[[:space:]]*=.*/warn_on_root = 0/" buildozer.spec
+              python -c "import buildozer; print(buildozer.__file__)"
 
-              grep -n "warn_on_root" buildozer.spec
-
-              echo "Starting APK build..."
+              echo "Checking Android SDK..."
 
               buildozer android debug
             '
