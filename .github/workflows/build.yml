@@ -34,8 +34,8 @@ jobs:
               cd /home/user/hostcwd
               SDK=/root/.buildozer/android/platform/android-sdk
               
-              # 1. نصب build-tools پایدار 35.0.0 از قبل
-              echo "نصب build-tools 35.0.0..."
+              # 1. نصب دستی cmdline-tools و build-tools
+              echo "نصب cmdline-tools و build-tools..."
               mkdir -p $SDK/cmdline-tools
               cd $SDK/cmdline-tools
               curl -sL -o tools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
@@ -47,7 +47,12 @@ jobs:
               yes | $SDK/cmdline-tools/latest/bin/sdkmanager --sdk_root=$SDK --licenses > /dev/null 2>&1 || true
               yes | $SDK/cmdline-tools/latest/bin/sdkmanager --sdk_root=$SDK "build-tools;35.0.0" > /dev/null 2>&1 || true
               
-              # 2. برگشتن به پوشه اصلی و تنظیم buildozer.spec
+              # 2. ایجاد لینک (Symlink) برای سازگاری Buildozer
+              # Buildozer به دنبال tools/bin/sdkmanager می‌گردد
+              mkdir -p $SDK/tools/bin
+              ln -sf $SDK/cmdline-tools/latest/bin/sdkmanager $SDK/tools/bin/sdkmanager
+              
+              # 3. برگشتن به پوشه اصلی و تنظیم buildozer.spec
               cd /home/user/hostcwd
               
               # غیرفعال کردن هشدار root
@@ -62,7 +67,7 @@ jobs:
                 sed -i "/^\[app\]/a android.skip_update = True" buildozer.spec
               fi
               
-              # 3. اجرای Buildozer
+              # 4. اجرای Buildozer
               python3 -m buildozer android debug
             '
 
