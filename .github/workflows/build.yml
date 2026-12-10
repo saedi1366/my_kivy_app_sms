@@ -19,101 +19,78 @@ jobs:
 
       - name: Check project files
         run: |
-          echo "Checking project files..."
-
-          test -f main.py || {
-            echo "ERROR: main.py not found"
-            exit 1
-          }
-
-          test -f buildozer.spec || {
-            echo "ERROR: buildozer.spec not found"
-            exit 1
-          }
-
-          test -f Vazirmatn-Regular.ttf || {
-            echo "ERROR: Vazirmatn-Regular.ttf not found"
-            exit 1
-          }
-
-          echo "Project files are OK."
-
-      - name: Prepare workspace
-        run: |
-          sudo chown -R 1000:1000 "$GITHUB_WORKSPACE"
+          test -f main.py
+          test -f buildozer.spec
+          test -f Vazirmatn-Regular.ttf
+          echo "Project files found."
 
       - name: Build APK inside Docker
         run: |
           docker pull ghcr.io/kivy/buildozer:latest
 
           docker run --rm \
-            --user 1000:1000 \
-            -e HOME=/tmp/buildozer-home \
             --entrypoint /bin/bash \
+            -e HOME=/root \
             -v "${{ github.workspace }}:/home/user/hostcwd" \
             -w /home/user/hostcwd \
             ghcr.io/kivy/buildozer:latest \
             -lc '
               set -e
 
-              mkdir -p "$HOME"
-
               echo "======================================"
-              echo "STEP 1: Check environment"
+              echo "STEP 1: Environment"
               echo "======================================"
 
               id
               echo "HOME=$HOME"
-              pwd
 
               echo "======================================"
-              echo "STEP 2: Initialize Android SDK"
+              echo "STEP 2: Initialize Buildozer"
               echo "======================================"
 
-              buildozer android debug || true
+              set +e
+              yes | buildozer android debug
+              INIT_STATUS=${PIPESTATUS[1]}
+              set -e
 
-              SDK="$HOME/.buildozer/android/platform/android-sdk"
-
-              echo "SDK path: $SDK"
-
-              if [ ! -d "$SDK" ]; then
-                  echo "ERROR: Android SDK directory not found"
-                  find "$HOME/.buildozer" -maxdepth 7 -type d 2>/dev/null || true
-                  exit 1
-              fi
+              echo "Initial Buildozer exit code: $INIT_STATUS"
 
               echo "======================================"
-              echo "STEP 3: Find SDK Manager"
+              echo "STEP 3: Locate Android SDK Manager"
               echo "======================================"
 
-              SDKMANAGER=$(find "$SDK" -type f -name sdkmanager 2>/dev/null | head -n 1)
+              SDKMANAGER=$(find "$HOME/.buildozer" \
+                -type f -name sdkmanager 2>/dev/null | head -n 1)
 
               if [ -z "$SDKMANAGER" ]; then
-                  echo "ERROR: sdkmanager not found"
+                  echo "ERROR: sdkmanager not found."
+                  find "$HOME/.buildozer" -maxdepth 8 -type d || true
                   exit 1
               fi
 
               echo "SDK Manager: $SDKMANAGER"
 
+              SDK=$(dirname "$(dirname "$(dirname "$SDKMANAGER")")")
+
+              echo "SDK root: $SDK"
+
               echo "======================================"
-              echo "STEP 4: Install Android SDK packages"
+              echo "STEP 4: Install stable Android packages"
               echo "======================================"
 
-              set +o pipefail
-
+              set +e
               yes | "$SDKMANAGER" \
-                  --channel=0 \
-                  --sdk_root="$SDK" \
-                  "platform-tools" \
-                  "platforms;android-35" \
-                  "build-tools;35.0.0"
+                --channel=0 \
+                --sdk_root="$SDK" \
+                "platform-tools" \
+                "platforms;android-35" \
+                "build-tools;35.0.0"
 
               SDK_STATUS=${PIPESTATUS[1]}
-
-              set -o pipefail
+              set -e
 
               if [ "$SDK_STATUS" -ne 0 ]; then
-                  echo "ERROR: SDK package installation failed"
+                  echo "ERROR: Android SDK installation failed."
                   exit "$SDK_STATUS"
               fi
 
@@ -124,7 +101,7 @@ jobs:
               AIDL="$SDK/build-tools/35.0.0/aidl"
 
               if [ ! -x "$AIDL" ]; then
-                  echo "ERROR: AIDL is missing or not executable"
+                  echo "ERROR: AIDL not found."
                   ls -la "$SDK/build-tools/35.0.0" || true
                   exit 1
               fi
@@ -137,17 +114,27 @@ jobs:
               echo "STEP 6: Configure Buildozer"
               echo "======================================"
 
-              sed -i "/^[[:space:]]*android.skip_update[[:space:]]*=/d" buildozer.spec
+              sed -i \
+                "/^[[:space:]]*android.skip_update[[:space:]]*=/d" \
+                buildozer.spec
 
-              sed -i "/^\[app\]$/a android.skip_update = True" buildozer.spec
-
-              grep -n "android.skip_update" buildozer.spec
+              sed -i \
+                "/^\[app\]$/a android.skip_update = True" \
+                buildozer.spec
 
               echo "======================================"
-              echo "STEP 7: Build APK"
+              echo "STEP 7: Build final APK"
               echo "======================================"
 
-              buildozer -v android debug
+              set +e
+              yes | buildozer -v android debug
+              BUILD_STATUS=${PIPESTATUS[1]}
+              set -e
+
+              if [ "$BUILD_STATUS" -ne 0 ]; then
+                  echo "ERROR: APK build failed."
+                  exit "$BUILD_STATUS"
+              fi
 
               echo "======================================"
               echo "STEP 8: Verify APK"
