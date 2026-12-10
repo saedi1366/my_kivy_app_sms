@@ -36,7 +36,7 @@ jobs:
             exit 1
           }
 
-          echo "All project files found."
+          echo "Project files are OK."
 
       - name: Prepare workspace
         run: |
@@ -48,13 +48,15 @@ jobs:
 
           docker run --rm \
             --user 1000:1000 \
-            -e HOME=/home/user \
+            -e HOME=/tmp/buildozer-home \
             --entrypoint /bin/bash \
             -v "${{ github.workspace }}:/home/user/hostcwd" \
             -w /home/user/hostcwd \
             ghcr.io/kivy/buildozer:latest \
             -lc '
               set -e
+
+              mkdir -p "$HOME"
 
               echo "======================================"
               echo "STEP 1: Check environment"
@@ -76,7 +78,7 @@ jobs:
 
               if [ ! -d "$SDK" ]; then
                   echo "ERROR: Android SDK directory not found"
-                  find "$HOME/.buildozer" -maxdepth 6 -type d 2>/dev/null || true
+                  find "$HOME/.buildozer" -maxdepth 7 -type d 2>/dev/null || true
                   exit 1
               fi
 
@@ -97,12 +99,23 @@ jobs:
               echo "STEP 4: Install Android SDK packages"
               echo "======================================"
 
+              set +o pipefail
+
               yes | "$SDKMANAGER" \
                   --channel=0 \
                   --sdk_root="$SDK" \
                   "platform-tools" \
                   "platforms;android-35" \
                   "build-tools;35.0.0"
+
+              SDK_STATUS=${PIPESTATUS[1]}
+
+              set -o pipefail
+
+              if [ "$SDK_STATUS" -ne 0 ]; then
+                  echo "ERROR: SDK package installation failed"
+                  exit "$SDK_STATUS"
+              fi
 
               echo "======================================"
               echo "STEP 5: Verify AIDL"
@@ -124,11 +137,10 @@ jobs:
               echo "STEP 6: Configure Buildozer"
               echo "======================================"
 
-              sed -i '/^[[:space:]]*android.skip_update[[:space:]]*=/d' buildozer.spec
+              sed -i "/^[[:space:]]*android.skip_update[[:space:]]*=/d" buildozer.spec
 
-              sed -i '/^\[app\]$/a android.skip_update = True' buildozer.spec
+              sed -i "/^\[app\]$/a android.skip_update = True" buildozer.spec
 
-              echo "Buildozer configuration:"
               grep -n "android.skip_update" buildozer.spec
 
               echo "======================================"
