@@ -65,14 +65,26 @@ jobs:
               
               # **کلید حل مشکل: پین کردن نسخه پایتون به 3.12.9**
               sed -i "s/^requirements.*/requirements = python3==3.12.9, hostpython3==3.12.9, kivy, pyjnius, arabic-reshaper, python-bidi, plyer, android/" buildozer.spec
-              
-              # 4. اجرای Buildozer
-              python3 -m buildozer android debug
-            '
 
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: kivy-apk
-          path: bin/*.apk
-          if-no-files-found: error
+
+              # 4. تنظیم buildozer.spec
+              cd /home/user/hostcwd
+              
+              sed -i "/^\[buildozer\]/,/^\[/ s/^warn_on_root.*/warn_on_root = 0/" buildozer.spec
+              if ! grep -q "^warn_on_root" buildozer.spec; then
+                sed -i "/^\[buildozer\]/a warn_on_root = 0" buildozer.spec
+              fi
+              
+              sed -i "s/^android.skip_update.*/android.skip_update = True/" buildozer.spec
+              if ! grep -q "^android.skip_update" buildozer.spec; then
+                sed -i "/^\[app\]/a android.skip_update = True" buildozer.spec
+              fi
+              
+              # **کلید حل مشکل: تنظیم ndk_api به 24 برای سازگاری با NDK r25b**
+              sed -i "s/^android.ndk_api.*/android.ndk_api = 24/" buildozer.spec
+              if ! grep -q "^android.ndk_api" buildozer.spec; then
+                sed -i "/^\[app\]/a android.ndk_api = 24" buildozer.spec
+              fi
+              
+              # 5. اجرای Buildozer
+              python3 -m buildozer android debug
