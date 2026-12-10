@@ -1,4 +1,4 @@
-```yaml
+
 name: Build Kivy APK
 
 on:
@@ -24,15 +24,17 @@ jobs:
               set -e
 
               SDK="$HOME/.buildozer/android/platform/android-sdk"
+              SDKMANAGER="$SDK/tools/bin/sdkmanager"
 
-              mkdir -p "$SDK"
+              echo "Checking SDK Manager..."
 
-              SDKMANAGER=$(find "$SDK" -type f -name sdkmanager | head -n 1)
-
-              if [ -z "$SDKMANAGER" ]; then
-                echo "SDK Manager not found"
+              if [ ! -f "$SDKMANAGER" ]; then
+                echo "SDK Manager not found!"
+                find "$HOME/.buildozer" -name sdkmanager
                 exit 1
               fi
+
+              echo "Installing stable Android SDK packages..."
 
               yes | "$SDKMANAGER" \
                 --sdk_root="$SDK" \
@@ -40,12 +42,21 @@ jobs:
                 "platforms;android-35" \
                 "build-tools;35.0.0"
 
+              echo "Checking AIDL..."
+
               if [ ! -f "$SDK/build-tools/35.0.0/aidl" ]; then
-                echo "AIDL installation failed"
+                echo "AIDL was not installed!"
                 exit 1
               fi
 
+              chmod +x "$SDK/build-tools/35.0.0/aidl"
+
+              echo "Starting Buildozer..."
+
               buildozer android debug
+
+              echo "APK BUILD FINISHED"
+              ls -lh bin/
             '
 
       - name: Upload APK
