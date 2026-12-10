@@ -12,8 +12,8 @@ source.include_exts = py,kv,png,jpg,jpeg,ttf,json
 source.exclude_dirs = .git,.venv,venv,__pycache__,.buildozer,bin
 
 # کتابخانه‌های موردنیاز
-requirements = python3,kivy,arabic-reshaper,python-bidi
-
+# requirements = python3,kivy,arabic-reshaper,python-bidi
+requirements = python3,kivy,pyjnius,arabic-reshaper,python-bidi
 # تنظیمات نمایش
 orientation = portrait
 fullscreen = 0
