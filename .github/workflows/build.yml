@@ -1,140 +1,184 @@
-name: Build Android APK
+name: Build SMS Messenger APK
 
 on:
-  workflow_dispatch:
   push:
-    branches:
-      - main
-      - master
+  workflow_dispatch:
 
 jobs:
   build:
-    name: Build debug APK
-    runs-on: ubuntu-22.04
-    timeout-minutes: 60
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
 
     steps:
-      - name: Checkout repository
+      - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Set up Java
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      - name: Install system dependencies
+      - name: Verify project files
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            git zip unzip \
-            autoconf libtool pkg-config \
-            zlib1g-dev libncurses5-dev libncursesw5-dev \
-            libtinfo6 cmake libffi-dev libssl-dev \
-            build-essential
-
-      - name: Install Buildozer
-        run: |
-          python -m pip install --upgrade pip setuptools wheel
-          python -m pip install "Cython==0.29.36" "buildozer==1.5.0"
-
-      - name: Verify project files and configuration
-        shell: bash
-        run: |
-          set -e
-          echo "Working directory: $(pwd)"
+          echo "Checking project: my_kivy_app_sms"
+          pwd
           ls -la
 
-          test -f main.py
-          test -f buildozer.spec
-          test -f Vazirmatn-Regular.ttf
+          test -f main.py || {
+            echo "ERROR: main.py not found"
+            exit 1
+          }
+
+          test -f buildozer.spec || {
+            echo "ERROR: buildozer.spec not found"
+            exit 1
+          }
+
+          test -f Vazirmatn-Regular.ttf || {
+            echo "ERROR: Vazirmatn-Regular.ttf not found"
+            exit 1
+          }
+
+      - name: Create Build Script
+        run: |
+          cat > build-in-docker.sh <<'BUILD_SCRIPT'
+          #!/bin/bash
+          set -Eeuo pipefail
+
+          echo "================================"
+          echo "STEP 1: Checking project"
+          echo "================================"
+
+          pwd
+          ls -la
+
+          echo "Checking Buildozer configuration..."
 
           python - <<'PY'
-          from pathlib import Path
           import configparser
           import sys
 
-          path = Path("buildozer.spec")
-          parser = configparser.ConfigParser(interpolation=None)
-          parser.optionxform = str.lower
-          parser.read(path, encoding="utf-8")
+          config = configparser.ConfigParser(interpolation=None)
+          config.optionxform = str.lower
 
-          if not parser.has_section("app"):
-              sys.exit("ERROR: Missing [app] section")
+          config.read("buildozer.spec", encoding="utf-8")
 
-          required = ["title", "source.dir", "package.name"]
-          missing = [k for k in required if not parser.has_option("app", k)]
+          if not config.has_section("app"):
+              sys.exit("ERROR: [app] section not found")
+
+          required = [
+              "title",
+              "source.dir",
+              "package.name",
+          ]
+
+          missing = [
+              key for key in required
+              if not config.has_option("app", key)
+          ]
 
           if not (
-              parser.has_option("app", "version")
-              or parser.has_option("app", "version.regex")
+              config.has_option("app", "version")
+              or config.has_option("app", "version.regex")
           ):
               missing.append("version or version.regex")
 
           if missing:
               print("Missing settings:", missing)
-              print(path.read_text(encoding="utf-8"))
               sys.exit(1)
 
-          print("Buildozer configuration check passed.")
+          print("Configuration is valid.")
           for key in required + ["version"]:
-              if parser.has_option("app", key):
-                  print(key, "=", parser.get("app", key))
+              if config.has_option("app", key):
+                  print(key, "=", config.get("app", key))
           PY
 
-          echo "Buildozer spec:"
-          sed -n '1,40p' buildozer.spec
+          echo "================================"
+          echo "STEP 2: Initializing Android SDK"
+          echo "================================"
 
-      - name: Configure python-for-android
+          buildozer android debug || true
+
+          SDK="$HOME/.buildozer/android/platform/android-sdk"
+
+          echo "SDK path: $SDK"
+
+          if [ ! -d "$SDK" ]; then
+              echo "ERROR: Android SDK directory not found"
+              exit 1
+          fi
+
+          echo "================================"
+          echo "STEP 3: Finding SDK Manager"
+          echo "================================"
+
+          SDKMANAGER=$(find "$SDK" -type f -name sdkmanager 2>/dev/null | head -n 1 || true)
+
+          if [ -z "$SDKMANAGER" ]; then
+              echo "ERROR: SDK Manager not found"
+              exit 1
+          fi
+
+          echo "SDK Manager: $SDKMANAGER"
+
+          echo "================================"
+          echo "STEP 4: Installing stable SDK packages"
+          echo "================================"
+
+          yes | "$SDKMANAGER" \
+              --channel=0 \
+              --sdk_root="$SDK" \
+              "platform-tools" \
+              "platforms;android-35" \
+              "build-tools;35.0.0"
+
+          echo "================================"
+          echo "STEP 5: Checking AIDL"
+          echo "================================"
+
+          AIDL="$SDK/build-tools/35.0.0/aidl"
+
+          if [ ! -x "$AIDL" ]; then
+              echo "ERROR: AIDL not found or not executable"
+              exit 1
+          fi
+
+          echo "AIDL is ready."
+
+          echo "================================"
+          echo "STEP 6: Configuring Buildozer"
+          echo "================================"
+          echo "STEP 7: Building APK"
+          echo "================================"
+
+          buildozer -v android debug
+
+          echo "================================"
+          echo "BUILD COMPLETED"
+          echo "================================"
+
+          ls -lh bin/*.apk
+
+          BUILD_SCRIPT
+
+          chmod +x build-in-docker.sh
+
+      - name: Build APK inside Docker
         run: |
-          python - <<'PY'
-          from pathlib import Path
+          docker pull ghcr.io/kivy/buildozer:latest
 
-          path = Path("buildozer.spec")
-          lines = path.read_text(encoding="utf-8").splitlines()
-
-          if not any(line.strip().lower().startswith("p4a.branch") for line in lines):
-              index = next(
-                  i for i, line in enumerate(lines)
-                  if line.strip().lower() == "[app]"
-              )
-              lines.insert(index + 1, "p4a.branch = develop")
-              path.write_text(
-                  "\n".join(lines) + "\n",
-                  encoding="utf-8"
-              )
-              print("Added p4a.branch = develop")
-          else:
-              print("p4a.branch already exists")
-          PY
-
-      - name: Cache Buildozer
-        uses: actions/cache@v4
-        with:
-          path: ~/.buildozer
-          key: buildozer-${{ runner.os }}-py311-v4
-          restore-keys: |
-            buildozer-${{ runner.os }}-py311-
-
-      - name: Remove old python-for-android checkout
-        run: |
-          rm -rf .buildozer/android/platform/python-for-android
-
-      - name: Build debug APK
-        shell: bash
-        run: |
-          yes | buildozer -v android debug
+          docker run --rm \
+            --entrypoint bash \
+            -v "${{ github.workspace }}:/home/user/hostcwd" \
+            -w /home/user/hostcwd \
+            ghcr.io/kivy/buildozer:latest \
+            -c "bash build-in-docker.sh"
 
       - name: Upload APK
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: SmsMessenger-debug-apk
+          name: SMS-Messenger-APK
           path: bin/*.apk
           if-no-files-found: error
           retention-days: 14
+          sed -i '/^android.skip_update[[:space:]]*=/d' buildozer.spec
+          sed -i '/^\[app\]$/a android.skip_update = True' buildozer.spec
+
+          echo "================================"
