@@ -21,6 +21,8 @@ jobs:
         run: |
           set -e
 
+          echo "Checking project files..."
+
           test -f main.py || {
             echo "ERROR: main.py not found"
             exit 1
@@ -36,7 +38,7 @@ jobs:
             exit 1
           }
 
-          echo "Project files verified."
+          echo "All project files found."
 
       - name: Build Android APK
         shell: bash
@@ -45,7 +47,7 @@ jobs:
 
           docker pull ghcr.io/kivy/buildozer:latest
 
-          docker run --rm \
+          docker run --rm -i \
             --user 0:0 \
             -e HOME=/root \
             -v "$GITHUB_WORKSPACE:/home/user/hostcwd" \
@@ -76,7 +78,7 @@ jobs:
           echo "Initial Buildozer status: $INIT_STATUS"
 
           echo "======================================"
-          echo "STEP 3: Find Android SDK"
+          echo "STEP 3: Find SDK Manager"
           echo "======================================"
 
           SDKMANAGER=$(find /root/.buildozer/android/platform \
@@ -124,6 +126,7 @@ jobs:
           set -e
 
           cat /tmp/aidl-check.txt
+
           echo "AIDL exit status: $AIDL_STATUS"
 
           if [ "$AIDL_STATUS" -ne 1 ]; then
@@ -162,16 +165,12 @@ jobs:
                   "ERROR: Expected Buildozer source line not found exactly once"
               )
 
-          if "from pathlib import Path" not in source:
-              source = "from pathlib import Path\n" + source
-
           source = source.replace(old, new, 1)
 
           compile(source, str(source_path), "exec")
           source_path.write_text(source)
 
           print("Buildozer patch applied successfully.")
-          print("Only installed stable Build Tools will be selected.")
           PY
 
           echo "======================================"
@@ -190,12 +189,17 @@ jobs:
           echo "STEP 9: Check APK"
           echo "======================================"
 
-          ls -lah bin/
+          if [ ! -d bin ]; then
+            echo "ERROR: bin directory not found"
+            exit 1
+          fi
+
+          find bin -maxdepth 1 -type f -name "*.apk" -print
 
           APK_COUNT=$(find bin -maxdepth 1 -type f -name "*.apk" | wc -l)
 
           if [ "$APK_COUNT" -eq 0 ]; then
-            echo "ERROR: APK was not generated"
+            echo "ERROR: No APK was generated"
             exit 1
           fi
 
