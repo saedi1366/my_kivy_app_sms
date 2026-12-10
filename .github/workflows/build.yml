@@ -50,15 +50,44 @@ jobs:
           python -m pip install --upgrade pip setuptools wheel
           python -m pip install buildozer
 
+      # Buildozer may select a preview-only Android Build Tools release
+      # (for example 38.0.0rc1) from Google's package listing. Skip
+      # preview versions so it installs the newest stable release instead.
+      - name: Prefer stable Android Build Tools
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import buildozer.targets.android as android_target
+
+          source_file = Path(android_target.__file__)
+          source = source_file.read_text(encoding="utf-8")
+          needle = "version = package_name.split(';')[1]"
+          replacement = (
+              needle
+              + "\n            if any(tag in version.lower() for tag in "
+                "('rc', 'beta', 'alpha', 'preview')):\n"
+                "                continue"
+          )
+
+          if needle not in source:
+              raise SystemExit(
+                  "Could not apply stable Build Tools filter: "
+                  "Buildozer source layout has changed."
+              )
+
+          source_file.write_text(source.replace(needle, replacement, 1), encoding="utf-8")
+          print("Configured Buildozer to ignore preview Build Tools packages.")
+          PY
+
       - name: Cache Buildozer and Android toolchains
         uses: actions/cache@v4
         with:
           path: |
             .buildozer
             ~/.buildozer
-          key: buildozer-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
+          key: buildozer-v2-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
           restore-keys: |
-            buildozer-${{ runner.os }}-
+            buildozer-v2-${{ runner.os }}-
 
       - name: Verify project files
         run: |
