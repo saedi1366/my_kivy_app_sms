@@ -1,69 +1,80 @@
-'''Yaml
-
-name: Build Kivy APK
+name: Build Android APK
 
 on:
-  push:
   workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "**/*.py"
+      - "**/*.kv"
+      - "**/*.ttf"
+      - "**/*.json"
+      - "buildozer.spec"
+      - ".github/workflows/build.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    name: Build debug APK
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
 
     steps:
-      - name: Checkout code
+      - name: Check out source
         uses: actions/checkout@v4
 
-      - name: Build APK
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install system dependencies
         run: |
-          docker run --rm \
-            --entrypoint /bin/bash \
-            -v "${{ github.workspace }}:/home/user/hostcwd" \
-            -w /home/user/hostcwd \
-            ghcr.io/kivy/buildozer:latest \
-            -c '
-              set -e
+          sudo apt-get update
+          sudo apt-get install -y \
+            git zip unzip openjdk-17-jdk \
+            python3-pip python3-venv python3-setuptools \
+            autoconf libtool pkg-config zlib1g-dev \
+            libncurses5-dev libncursesw5-dev libtinfo5 \
+            cmake libffi-dev libssl-dev
 
-              SDK="$HOME/.buildozer/android/platform/android-sdk"
-              SDKMANAGER="$SDK/tools/bin/sdkmanager"
+      - name: Install Buildozer
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install buildozer
 
-              echo "Checking SDK Manager..."
+      - name: Cache Buildozer and Android toolchains
+        uses: actions/cache@v4
+        with:
+          path: |
+            .buildozer
+            ~/.buildozer
+          key: buildozer-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
+          restore-keys: |
+            buildozer-${{ runner.os }}-
 
-              if [ ! -f "$SDKMANAGER" ]; then
-                echo "SDK Manager not found!"
-                find "$HOME/.buildozer" -name sdkmanager
-                exit 1
-              fi
+      - name: Verify project files
+        run: |
+          test -f main.py || { echo "ERROR: main.py was not found in the repository root."; exit 1; }
+          test -f buildozer.spec || { echo "ERROR: buildozer.spec was not found in the repository root."; exit 1; }
+          test -f Vazirmatn-Regular.ttf || echo "WARNING: Vazirmatn-Regular.ttf was not found; the app may use its fallback font."
 
-              echo "Installing stable Android SDK packages..."
-
-              yes | "$SDKMANAGER" \
-                --sdk_root="$SDK" \
-                "platform-tools" \
-                "platforms;android-35" \
-                "build-tools;35.0.0"
-
-              echo "Checking AIDL..."
-
-              if [ ! -f "$SDK/build-tools/35.0.0/aidl" ]; then
-                echo "AIDL was not installed!"
-                exit 1
-              fi
-
-              chmod +x "$SDK/build-tools/35.0.0/aidl"
-
-              echo "Starting Buildozer..."
-
-              buildozer android debug
-
-              echo "APK BUILD FINISHED"
-              ls -lh bin/
-            '
+      - name: Build debug APK
+        run: |
+          yes | buildozer -v android debug
 
       - name: Upload APK
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: SmsMessenger-APK
+          name: SmsMessenger-debug-apk
           path: bin/*.apk
-          if-no-files-found: error
-```
+          if-no-files-found: warn
+          retention-days: 14
