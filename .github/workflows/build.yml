@@ -36,25 +36,33 @@ jobs:
             exit 1
           }
 
-          echo "Project files are OK."
+          echo "All project files found."
 
-      - name: Prepare Android SDK and build APK
+      - name: Prepare workspace
+        run: |
+          sudo chown -R 1000:1000 "$GITHUB_WORKSPACE"
+
+      - name: Build APK inside Docker
         run: |
           docker pull ghcr.io/kivy/buildozer:latest
 
           docker run --rm \
+            --user 1000:1000 \
+            -e HOME=/home/user \
+            --entrypoint /bin/bash \
             -v "${{ github.workspace }}:/home/user/hostcwd" \
             -w /home/user/hostcwd \
             ghcr.io/kivy/buildozer:latest \
-            bash -lc '
+            -lc '
               set -e
 
               echo "======================================"
-              echo "STEP 1: Check Docker user"
+              echo "STEP 1: Check environment"
               echo "======================================"
 
               id
               echo "HOME=$HOME"
+              pwd
 
               echo "======================================"
               echo "STEP 2: Initialize Android SDK"
@@ -110,7 +118,7 @@ jobs:
 
               "$AIDL" --version
 
-              echo "AIDL is installed successfully."
+              echo "AIDL is ready."
 
               echo "======================================"
               echo "STEP 6: Configure Buildozer"
@@ -120,7 +128,7 @@ jobs:
 
               sed -i '/^\[app\]$/a android.skip_update = True' buildozer.spec
 
-              echo "Buildozer SDK update disabled."
+              echo "Buildozer configuration:"
               grep -n "android.skip_update" buildozer.spec
 
               echo "======================================"
@@ -130,10 +138,12 @@ jobs:
               buildozer -v android debug
 
               echo "======================================"
-              echo "BUILD FINISHED"
+              echo "STEP 8: Verify APK"
               echo "======================================"
 
               ls -lh bin/*.apk
+
+              echo "BUILD COMPLETED SUCCESSFULLY"
             '
 
       - name: Upload APK
