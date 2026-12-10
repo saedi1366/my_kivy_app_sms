@@ -178,7 +178,3 @@ jobs:
           path: bin/*.apk
           if-no-files-found: error
           retention-days: 14
-          sed -i '/^android.skip_update[[:space:]]*=/d' buildozer.spec
-          sed -i '/^\[app\]$/a android.skip_update = True' buildozer.spec
-
-          echo "================================"
