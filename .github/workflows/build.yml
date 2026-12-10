@@ -24,6 +24,10 @@ jobs:
           test -f Vazirmatn-Regular.ttf
           echo "Project files found."
 
+      - name: Prepare workspace
+        run: |
+          sudo chown -R 1000:1000 "$GITHUB_WORKSPACE"
+
       - name: Build APK inside Docker
         run: |
           docker pull ghcr.io/kivy/buildozer:latest
@@ -53,29 +57,27 @@ jobs:
               INIT_STATUS=${PIPESTATUS[1]}
               set -e
 
-              echo "Initial Buildozer exit code: $INIT_STATUS"
+              echo "Initial Buildozer status: $INIT_STATUS"
 
               echo "======================================"
-              echo "STEP 3: Locate Android SDK Manager"
+              echo "STEP 3: Find SDK Manager"
               echo "======================================"
 
               SDKMANAGER=$(find "$HOME/.buildozer" \
                 -type f -name sdkmanager 2>/dev/null | head -n 1)
 
               if [ -z "$SDKMANAGER" ]; then
-                  echo "ERROR: sdkmanager not found."
-                  find "$HOME/.buildozer" -maxdepth 8 -type d || true
+                  echo "ERROR: SDK Manager not found"
                   exit 1
               fi
 
-              echo "SDK Manager: $SDKMANAGER"
-
               SDK=$(dirname "$(dirname "$(dirname "$SDKMANAGER")")")
 
+              echo "SDK Manager: $SDKMANAGER"
               echo "SDK root: $SDK"
 
               echo "======================================"
-              echo "STEP 4: Install stable Android packages"
+              echo "STEP 4: Install stable SDK packages"
               echo "======================================"
 
               set +e
@@ -90,7 +92,7 @@ jobs:
               set -e
 
               if [ "$SDK_STATUS" -ne 0 ]; then
-                  echo "ERROR: Android SDK installation failed."
+                  echo "ERROR: SDK installation failed"
                   exit "$SDK_STATUS"
               fi
 
@@ -101,17 +103,64 @@ jobs:
               AIDL="$SDK/build-tools/35.0.0/aidl"
 
               if [ ! -x "$AIDL" ]; then
-                  echo "ERROR: AIDL not found."
+                  echo "ERROR: AIDL executable not found"
                   ls -la "$SDK/build-tools/35.0.0" || true
                   exit 1
               fi
 
-              "$AIDL" --version
+              set +e
+              "$AIDL" >/dev/null 2>&1
+              AIDL_STATUS=$?
+              set -e
 
-              echo "AIDL is ready."
+              echo "AIDL exit status: $AIDL_STATUS"
+
+              if [ "$AIDL_STATUS" -ne 1 ]; then
+                  echo "ERROR: AIDL execution check failed"
+                  exit 1
+              fi
+
+              echo "AIDL is working."
 
               echo "======================================"
-              echo "STEP 6: Configure Buildozer"
+              echo "STEP 6: Fix Buildozer version selection"
+              echo "======================================"
+
+              python - <<PY
+              from pathlib import Path
+              import buildozer.targets.android as android
+
+              source_path = Path(android.__file__)
+              source = source_path.read_text()
+
+              old = "            build_tools_versions.append(parse(version))"
+
+              new = """            parsed = parse(version)
+                          if (not parsed.is_prerelease
+                              and os.path.isdir(
+                                  join(
+                                      self.android_sdk_dir,
+                                      "build-tools",
+                                      str(parsed)
+                                  )
+                              )
+                          ):
+                              build_tools_versions.append(parsed)"""
+
+              if old not in source:
+                  raise SystemExit(
+                      "ERROR: Could not locate Buildozer version-selection code"
+                  )
+
+              source = source.replace(old, new, 1)
+              source_path.write_text(source)
+
+              print("Buildozer patched successfully.")
+              print("Only installed stable Build Tools will be selected.")
+              PY
+
+              echo "======================================"
+              echo "STEP 7: Configure buildozer.spec"
               echo "======================================"
 
               sed -i \
@@ -122,8 +171,10 @@ jobs:
                 "/^\[app\]$/a android.skip_update = True" \
                 buildozer.spec
 
+              grep -n "android.skip_update" buildozer.spec
+
               echo "======================================"
-              echo "STEP 7: Build final APK"
+              echo "STEP 8: Build APK"
               echo "======================================"
 
               set +e
@@ -132,12 +183,12 @@ jobs:
               set -e
 
               if [ "$BUILD_STATUS" -ne 0 ]; then
-                  echo "ERROR: APK build failed."
+                  echo "ERROR: APK build failed"
                   exit "$BUILD_STATUS"
               fi
 
               echo "======================================"
-              echo "STEP 8: Verify APK"
+              echo "STEP 9: Verify APK"
               echo "======================================"
 
               ls -lh bin/*.apk
