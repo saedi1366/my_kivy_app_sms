@@ -4,21 +4,22 @@ on:
   push:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     name: Build Android APK
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
 
     steps:
-      - name: Checkout code
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify project files
+      - name: Check project files
         run: |
-          echo "Checking project: my_kivy_app_sms"
-          pwd
-          ls -la
+          echo "Checking project files..."
 
           test -f main.py || {
             echo "ERROR: main.py not found"
@@ -35,140 +36,28 @@ jobs:
             exit 1
           }
 
-      - name: Create Build Script
-        run: |
-          cat > build-in-docker.sh <<'BUILD_SCRIPT'
-          #!/bin/bash
-          set -Eeuo pipefail
+          echo "All project files found."
 
-          echo "================================"
-          echo "STEP 1: Checking project"
-          echo "================================"
-
-          pwd
-          ls -la
-
-          echo "Checking Buildozer configuration..."
-
-          python - <<'PY'
-          import configparser
-          import sys
-
-          config = configparser.ConfigParser(interpolation=None)
-          config.optionxform = str.lower
-
-          config.read("buildozer.spec", encoding="utf-8")
-
-          if not config.has_section("app"):
-              sys.exit("ERROR: [app] section not found")
-
-          required = [
-              "title",
-              "source.dir",
-              "package.name",
-          ]
-
-          missing = [
-              key for key in required
-              if not config.has_option("app", key)
-          ]
-
-          if not (
-              config.has_option("app", "version")
-              or config.has_option("app", "version.regex")
-          ):
-              missing.append("version or version.regex")
-
-          if missing:
-              print("Missing settings:", missing)
-              sys.exit(1)
-
-          print("Configuration is valid.")
-          for key in required + ["version"]:
-              if config.has_option("app", key):
-                  print(key, "=", config.get("app", key))
-          PY
-
-          echo "================================"
-          echo "STEP 2: Initializing Android SDK"
-          echo "================================"
-
-          buildozer android debug || true
-
-          SDK="$HOME/.buildozer/android/platform/android-sdk"
-
-          echo "SDK path: $SDK"
-
-          if [ ! -d "$SDK" ]; then
-              echo "ERROR: Android SDK directory not found"
-              exit 1
-          fi
-
-          echo "================================"
-          echo "STEP 3: Finding SDK Manager"
-          echo "================================"
-
-          SDKMANAGER=$(find "$SDK" -type f -name sdkmanager 2>/dev/null | head -n 1 || true)
-
-          if [ -z "$SDKMANAGER" ]; then
-              echo "ERROR: SDK Manager not found"
-              exit 1
-          fi
-
-          echo "SDK Manager: $SDKMANAGER"
-
-          echo "================================"
-          echo "STEP 4: Installing stable SDK packages"
-          echo "================================"
-
-          yes | "$SDKMANAGER" \
-              --channel=0 \
-              --sdk_root="$SDK" \
-              "platform-tools" \
-              "platforms;android-35" \
-              "build-tools;35.0.0"
-
-          echo "================================"
-          echo "STEP 5: Checking AIDL"
-          echo "================================"
-
-          AIDL="$SDK/build-tools/35.0.0/aidl"
-
-          if [ ! -x "$AIDL" ]; then
-              echo "ERROR: AIDL not found or not executable"
-              exit 1
-          fi
-
-          echo "AIDL is ready."
-
-          echo "================================"
-          echo "STEP 6: Configuring Buildozer"
-          echo "================================"
-          echo "STEP 7: Building APK"
-          echo "================================"
-
-          buildozer -v android debug
-
-          echo "================================"
-          echo "BUILD COMPLETED"
-          echo "================================"
-
-          ls -lh bin/*.apk
-
-          BUILD_SCRIPT
-
-          chmod +x build-in-docker.sh
-
-      - name: Build APK inside Docker
+      - name: Build APK
         run: |
           docker pull ghcr.io/kivy/buildozer:latest
 
           docker run --rm \
-            --entrypoint bash \
             -v "${{ github.workspace }}:/home/user/hostcwd" \
-            -w /home/user/hostcwd \
             ghcr.io/kivy/buildozer:latest \
-            -c "bash build-in-docker.sh"
+            android debug
+
+      - name: Check APK
+        if: success()
+        run: |
+          echo "Checking generated APK..."
+
+          if ! ls -lh bin/*.apk; then
+            echo "ERROR: APK was not generated."
+            exit 1
+          fi
+
+          echo "APK successfully generated."
 
       - name: Upload APK
         if: success()
