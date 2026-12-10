@@ -19,7 +19,7 @@ version = 2.0
 
 # وابستگی‌های پایتون استفاده‌شده در main.py
 # pyjnius و کتابخانه‌های android.* توسط python-for-android فراهم می‌شوند.
-requirements = python3,kivy,arabic-reshaper,python-bidi
+requirements = python3,kivy,pyjnius,plyer,arabic-reshaper,python-bidi
 
 # جهت نمایش برنامه
 orientation = portrait
