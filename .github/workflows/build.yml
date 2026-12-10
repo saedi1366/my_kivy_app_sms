@@ -9,7 +9,7 @@ on:
 
 jobs:
   build:
-    name: Build APK
+    name: Build Android APK
     runs-on: ubuntu-24.04
 
     steps:
@@ -20,8 +20,6 @@ jobs:
         shell: bash
         run: |
           set -e
-
-          echo "Checking project files..."
 
           test -f main.py || {
             echo "ERROR: main.py not found"
@@ -38,9 +36,9 @@ jobs:
             exit 1
           }
 
-          echo "All required files found."
+          echo "Project files verified."
 
-      - name: Build APK inside Docker
+      - name: Build Android APK
         shell: bash
         run: |
           set -e
@@ -54,156 +52,156 @@ jobs:
             -w /home/user/hostcwd \
             --entrypoint /bin/bash \
             ghcr.io/kivy/buildozer:latest \
-            -c '
-              set -e
+            -s <<'BASH'
 
-              echo "======================================"
-              echo "STEP 1: Environment"
-              echo "======================================"
+          set -e
 
-              id
-              echo "HOME=$HOME"
+          echo "======================================"
+          echo "STEP 1: Environment"
+          echo "======================================"
 
-              echo "======================================"
-              echo "STEP 2: Initialize Buildozer"
-              echo "======================================"
+          id
+          python --version
+          buildozer --version
 
-              set +e
-              yes | buildozer -v android debug
-              INIT_STATUS=$?
-              set -e
+          echo "======================================"
+          echo "STEP 2: Initialize Buildozer"
+          echo "======================================"
 
-              echo "Initial Buildozer status: $INIT_STATUS"
+          set +e
+          yes | buildozer android debug
+          INIT_STATUS=$?
+          set -e
 
-              echo "======================================"
-              echo "STEP 3: Find SDK Manager"
-              echo "======================================"
+          echo "Initial Buildozer status: $INIT_STATUS"
 
-              SDKMANAGER=$(find "$HOME/.buildozer/android/platform" \
-                -type f -name sdkmanager 2>/dev/null | head -n 1)
+          echo "======================================"
+          echo "STEP 3: Find Android SDK"
+          echo "======================================"
 
-              if [ -z "$SDKMANAGER" ]; then
-                echo "ERROR: SDK Manager not found"
-                exit 1
-              fi
+          SDKMANAGER=$(find /root/.buildozer/android/platform \
+            -type f -name sdkmanager 2>/dev/null | head -n 1)
 
-              SDK_ROOT=$(dirname "$(dirname "$(dirname "$SDKMANAGER")")")
+          if [ -z "$SDKMANAGER" ]; then
+            echo "ERROR: SDK Manager not found"
+            exit 1
+          fi
 
-              echo "SDK Manager: $SDKMANAGER"
-              echo "SDK root: $SDK_ROOT"
+          SDK_ROOT=$(dirname "$(dirname "$(dirname "$SDKMANAGER")")")
 
-              echo "======================================"
-              echo "STEP 4: Install stable SDK packages"
-              echo "======================================"
+          echo "SDK Manager: $SDKMANAGER"
+          echo "SDK root: $SDK_ROOT"
 
-              yes | "$SDKMANAGER" \
-                --sdk_root="$SDK_ROOT" \
-                --licenses
+          echo "======================================"
+          echo "STEP 4: Install stable SDK packages"
+          echo "======================================"
 
-              yes | "$SDKMANAGER" \
-                --sdk_root="$SDK_ROOT" \
-                --channel=0 \
-                "platform-tools" \
-                "platforms;android-35" \
-                "build-tools;35.0.0"
+          yes | "$SDKMANAGER" \
+            --sdk_root="$SDK_ROOT" \
+            --licenses
 
-              echo "======================================"
-              echo "STEP 5: Verify AIDL"
-              echo "======================================"
+          yes | "$SDKMANAGER" \
+            --sdk_root="$SDK_ROOT" \
+            --channel=0 \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
 
-              AIDL="$SDK_ROOT/build-tools/35.0.0/aidl"
+          echo "======================================"
+          echo "STEP 5: Verify AIDL"
+          echo "======================================"
 
-              if [ ! -x "$AIDL" ]; then
-                echo "ERROR: AIDL executable not found"
-                exit 1
-              fi
+          AIDL="$SDK_ROOT/build-tools/35.0.0/aidl"
 
-              set +e
-              "$AIDL" >/tmp/aidl-check.txt 2>&1
-              AIDL_STATUS=$?
-              set -e
+          if [ ! -x "$AIDL" ]; then
+            echo "ERROR: AIDL not found"
+            exit 1
+          fi
 
-              cat /tmp/aidl-check.txt
+          set +e
+          "$AIDL" >/tmp/aidl-check.txt 2>&1
+          AIDL_STATUS=$?
+          set -e
 
-              echo "AIDL exit status: $AIDL_STATUS"
+          cat /tmp/aidl-check.txt
+          echo "AIDL exit status: $AIDL_STATUS"
 
-              if [ "$AIDL_STATUS" -ne 1 ]; then
-                echo "ERROR: AIDL verification failed"
-                exit 1
-              fi
+          if [ "$AIDL_STATUS" -ne 1 ]; then
+            echo "ERROR: AIDL verification failed"
+            exit 1
+          fi
 
-              echo "AIDL is working."
+          echo "AIDL is working."
 
-              echo "======================================"
-              echo "STEP 6: Fix Buildozer version selection"
-              echo "======================================"
+          echo "======================================"
+          echo "STEP 6: Patch Buildozer"
+          echo "======================================"
 
-              python - <<'"'"'PY'"'"'
-              from pathlib import Path
-              import buildozer.targets.android as android
+          python - <<'PY'
+          from pathlib import Path
+          import buildozer.targets.android as android
 
-              source_path = Path(android.__file__)
-              source = source_path.read_text()
+          source_path = Path(android.__file__)
+          source = source_path.read_text()
 
-              old = "            build_tools_versions.append(parse(version))"
+          old = "            build_tools_versions.append(parse(version))"
 
-              new = """            parsed = parse(version)
-                          if (
-                              not parsed.is_prerelease
-                              and os.path.isdir(
-                                  join(
-                                      self.android_sdk_dir,
-                                      "build-tools",
-                                      str(parsed),
-                                  )
-                              )
-                          ):
-                              build_tools_versions.append(parsed)"""
+          new = """            parsed_version = parse(version)
+                      if (
+                          not parsed_version.is_prerelease
+                          and Path(
+                              self.android_sdk_dir,
+                              "build-tools",
+                              str(parsed_version),
+                          ).is_dir()
+                      ):
+                          build_tools_versions.append(parsed_version)"""
 
-              if source.count(old) != 1:
-                  raise SystemExit(
-                      "ERROR: Could not locate the expected "
-                      "Buildozer version-selection code exactly once."
-                  )
+          if source.count(old) != 1:
+              raise SystemExit(
+                  "ERROR: Expected Buildozer source line not found exactly once"
+              )
 
-              source = source.replace(old, new, 1)
-              source_path.write_text(source)
+          if "from pathlib import Path" not in source:
+              source = "from pathlib import Path\n" + source
 
-              print("Buildozer version selection patched.")
+          source = source.replace(old, new, 1)
 
-              compile(source, str(source_path), "exec")
-              print("Buildozer Python syntax verified.")
-              PY
+          compile(source, str(source_path), "exec")
+          source_path.write_text(source)
 
-              echo "======================================"
-              echo "STEP 7: Verify installed Build Tools"
-              echo "======================================"
+          print("Buildozer patch applied successfully.")
+          print("Only installed stable Build Tools will be selected.")
+          PY
 
-              ls -la "$SDK_ROOT/build-tools"
+          echo "======================================"
+          echo "STEP 7: Verify Build Tools"
+          echo "======================================"
 
-              test -x "$AIDL"
+          ls -la "$SDK_ROOT/build-tools"
 
-              echo "======================================"
-              echo "STEP 8: Build APK"
-              echo "======================================"
+          echo "======================================"
+          echo "STEP 8: Build APK"
+          echo "======================================"
 
-              yes | buildozer -v android debug
+          yes | buildozer -v android debug
 
-              echo "======================================"
-              echo "STEP 9: Check APK"
-              echo "======================================"
+          echo "======================================"
+          echo "STEP 9: Check APK"
+          echo "======================================"
 
-              ls -lah bin/
+          ls -lah bin/
 
-              APK_COUNT=$(find bin -maxdepth 1 -type f -name "*.apk" | wc -l)
+          APK_COUNT=$(find bin -maxdepth 1 -type f -name "*.apk" | wc -l)
 
-              if [ "$APK_COUNT" -eq 0 ]; then
-                echo "ERROR: No APK was generated"
-                exit 1
-              fi
+          if [ "$APK_COUNT" -eq 0 ]; then
+            echo "ERROR: APK was not generated"
+            exit 1
+          fi
 
-              echo "APK successfully generated."
-            '
+          echo "APK generated successfully."
+
+          BASH
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
