@@ -8,9 +8,29 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Check Buildozer installation
+      - name: Inspect Buildozer source
         run: |
           docker run --rm \
             --entrypoint /bin/bash \
             ghcr.io/kivy/buildozer:latest \
-            -c 'python -c "import buildozer, buildozer.targets.android as a; print(\"BUILDOZER:\", buildozer.__file__); print(\"ANDROID:\", a.__file__)"'
+            -c 'python -c "
+          import inspect
+          import importlib.metadata
+          import buildozer.targets.android as a
+
+          print(\"BUILDOZER VERSION:\", importlib.metadata.version(\"buildozer\"))
+          print(\"ANDROID FILE:\", a.__file__)
+
+          matches = [
+              c for c in vars(a).values()
+              if isinstance(c, type)
+              and hasattr(c, \"_android_list_build_tools_versions\")
+          ]
+
+          if not matches:
+              print(\"METHOD NOT FOUND\")
+          else:
+              for cls in matches:
+                  print(\"CLASS:\", cls.__name__)
+                  print(inspect.getsource(cls._android_list_build_tools_versions))
+          "'
