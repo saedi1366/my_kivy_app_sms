@@ -16,7 +16,7 @@ fullscreen = 0
 
 android.permissions = READ_SMS, RECEIVE_SMS, SEND_SMS, WRITE_SMS, BROADCAST_SMS, POST_NOTIFICATIONS, READ_CONTACTS, READ_PHONE_STATE
 
-android.api = 30
+android.api = 35
 android.minapi = 21
 android.ndk = 25b
 
