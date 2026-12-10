@@ -34,8 +34,8 @@ jobs:
               cd /home/user/hostcwd
               SDK=/root/.buildozer/android/platform/android-sdk
               
-              # 1. نصب build-tools پایدار 35.0.0 (همان نسخه‌ای که قبلاً کار می‌کرد)
-              echo "نصب build-tools 35.0.0..."
+              # 1. نصب cmdline-tools
+              echo "نصب cmdline-tools..."
               mkdir -p $SDK/cmdline-tools
               cd $SDK/cmdline-tools
               curl -sL -o tools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
@@ -43,30 +43,30 @@ jobs:
               mv cmdline-tools latest
               rm tools.zip
               
-              # پذیرش مجوزها و نصب build-tools 35.0.0
+              # 2. پذیرش مجوزها و نصب build-tools + platform
+              echo "نصب build-tools 35.0.0 و platform 35..."
               yes | $SDK/cmdline-tools/latest/bin/sdkmanager --sdk_root=$SDK --licenses > /dev/null 2>&1 || true
-              yes | $SDK/cmdline-tools/latest/bin/sdkmanager --sdk_root=$SDK "build-tools;35.0.0" > /dev/null 2>&1 || true
+              yes | $SDK/cmdline-tools/latest/bin/sdkmanager --sdk_root=$SDK "build-tools;35.0.0" "platforms;android-35" > /dev/null 2>&1 || true
               
-              # 2. لینک برای سازگاری Buildozer
+              # 3. لینک برای سازگاری Buildozer
               mkdir -p $SDK/tools/bin
               ln -sf $SDK/cmdline-tools/latest/bin/sdkmanager $SDK/tools/bin/sdkmanager
               
-              # 3. برگشتن به پوشه اصلی و تنظیم buildozer.spec
+              # 4. تنظیم buildozer.spec
               cd /home/user/hostcwd
               
-              # غیرفعال کردن هشدار root
               sed -i "/^\[buildozer\]/,/^\[/ s/^warn_on_root.*/warn_on_root = 0/" buildozer.spec
               if ! grep -q "^warn_on_root" buildozer.spec; then
                 sed -i "/^\[buildozer\]/a warn_on_root = 0" buildozer.spec
               fi
               
-              # **کلید حل مشکل: فعال کردن skip_update تا Buildozer نسخه 38.0.0rc1 را نصب نکند**
+              # کلید حل مشکل: skip_update = True تا Buildozer دست به آپدیت نزند
               sed -i "s/^android.skip_update.*/android.skip_update = True/" buildozer.spec
               if ! grep -q "^android.skip_update" buildozer.spec; then
                 sed -i "/^\[app\]/a android.skip_update = True" buildozer.spec
               fi
               
-              # 4. اجرای Buildozer
+              # 5. اجرای Buildozer
               python3 -m buildozer android debug
             '
 
