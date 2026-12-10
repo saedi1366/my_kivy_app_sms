@@ -1,0 +1,16 @@
+name: Check Buildozer
+
+on:
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check Buildozer installation
+        run: |
+          docker run --rm \
+            --entrypoint /bin/bash \
+            ghcr.io/kivy/buildozer:latest \
+            -c 'python -c "import buildozer, buildozer.targets.android as a; print(\"BUILDOZER:\", buildozer.__file__); print(\"ANDROID:\", a.__file__)"'
