@@ -5,29 +5,16 @@ on:
   push:
     branches:
       - main
-    paths:
-      - "**/*.py"
-      - "**/*.kv"
-      - "**/*.ttf"
-      - "**/*.json"
-      - "buildozer.spec"
-      - ".github/workflows/build.yml"
-
-permissions:
-  contents: read
-
-concurrency:
-  group: android-apk-${{ github.ref }}
-  cancel-in-progress: true
+      - master
 
 jobs:
   build:
     name: Build debug APK
     runs-on: ubuntu-22.04
-    timeout-minutes: 90
+    timeout-minutes: 60
 
     steps:
-      - name: Check out source
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Set up Python
@@ -35,98 +22,119 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
       - name: Install system dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            git zip unzip openjdk-17-jdk \
-            python3-pip python3-venv python3-setuptools \
-            autoconf libtool pkg-config zlib1g-dev \
-            libncurses5-dev libncursesw5-dev libtinfo5 \
-            cmake libffi-dev libssl-dev
+            git zip unzip \
+            autoconf libtool pkg-config \
+            zlib1g-dev libncurses5-dev libncursesw5-dev \
+            libtinfo6 cmake libffi-dev libssl-dev \
+            build-essential
 
       - name: Install Buildozer
         run: |
           python -m pip install --upgrade pip setuptools wheel
-          python -m pip install buildozer
+          python -m pip install "Cython==0.29.36" "buildozer==1.5.0"
 
-      # Buildozer may select a preview-only Android Build Tools release
-      # (for example 38.0.0rc1) from Google's package listing. Skip
-      # preview versions so it installs the newest stable release instead.
-      - name: Prefer stable Android Build Tools
+      - name: Verify project files and configuration
+        shell: bash
+        run: |
+          set -e
+          echo "Working directory: $(pwd)"
+          ls -la
+
+          test -f main.py
+          test -f buildozer.spec
+          test -f Vazirmatn-Regular.ttf
+
+          python - <<'PY'
+          from pathlib import Path
+          import configparser
+          import sys
+
+          path = Path("buildozer.spec")
+          parser = configparser.ConfigParser(interpolation=None)
+          parser.optionxform = str.lower
+          parser.read(path, encoding="utf-8")
+
+          if not parser.has_section("app"):
+              sys.exit("ERROR: Missing [app] section")
+
+          required = ["title", "source.dir", "package.name"]
+          missing = [k for k in required if not parser.has_option("app", k)]
+
+          if not (
+              parser.has_option("app", "version")
+              or parser.has_option("app", "version.regex")
+          ):
+              missing.append("version or version.regex")
+
+          if missing:
+              print("Missing settings:", missing)
+              print(path.read_text(encoding="utf-8"))
+              sys.exit(1)
+
+          print("Buildozer configuration check passed.")
+          for key in required + ["version"]:
+              if parser.has_option("app", key):
+                  print(key, "=", parser.get("app", key))
+          PY
+
+          echo "Buildozer spec:"
+          sed -n '1,40p' buildozer.spec
+
+      - name: Configure python-for-android
         run: |
           python - <<'PY'
           from pathlib import Path
-          import buildozer.targets.android as android_target
 
-          source_file = Path(android_target.__file__)
-          source = source_file.read_text(encoding="utf-8")
-          needle = "version = package_name.split(';')[1]"
-          replacement = (
-              needle
-              + "\n            if any(tag in version.lower() for tag in "
-                "('rc', 'beta', 'alpha', 'preview')):\n"
-                "                continue"
-          )
+          path = Path("buildozer.spec")
+          lines = path.read_text(encoding="utf-8").splitlines()
 
-          if needle not in source:
-              raise SystemExit(
-                  "Could not apply stable Build Tools filter: "
-                  "Buildozer source layout has changed."
+          if not any(line.strip().lower().startswith("p4a.branch") for line in lines):
+              index = next(
+                  i for i, line in enumerate(lines)
+                  if line.strip().lower() == "[app]"
               )
-
-          source_file.write_text(source.replace(needle, replacement, 1), encoding="utf-8")
-          print("Configured Buildozer to ignore preview Build Tools packages.")
+              lines.insert(index + 1, "p4a.branch = develop")
+              path.write_text(
+                  "\n".join(lines) + "\n",
+                  encoding="utf-8"
+              )
+              print("Added p4a.branch = develop")
+          else:
+              print("p4a.branch already exists")
           PY
 
-      - name: Cache Buildozer and Android toolchains
+      - name: Cache Buildozer
         uses: actions/cache@v4
         with:
-          path: |
-            .buildozer
-            ~/.buildozer
-          key: buildozer-v3-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
+          path: ~/.buildozer
+          key: buildozer-${{ runner.os }}-py311-v4
           restore-keys: |
-            buildozer-v3-${{ runner.os }}-
+            buildozer-${{ runner.os }}-py311-
 
-      - name: Verify project files
+      - name: Remove old python-for-android checkout
         run: |
-          test -f main.py || { echo "ERROR: main.py was not found in the repository root."; exit 1; }
-          test -f buildozer.spec || { echo "ERROR: buildozer.spec was not found in the repository root."; exit 1; }
-          test -f Vazirmatn-Regular.ttf || echo "WARNING: Vazirmatn-Regular.ttf was not found; the app may use its fallback font."
-
-      # Python 3.14 Android builds need the current python-for-android
-      # develop branch. The previous run cloned master, which triggered
-      # the charset-normalizer Android wheel installation failure.
-      - name: Select python-for-android develop branch
-        run: |
-          python - <<'PY'
-          from pathlib import Path
-
-          spec = Path("buildozer.spec")
-          lines = spec.read_text(encoding="utf-8").splitlines()
-          lines = [
-              line for line in lines
-              if not line.lstrip().startswith("p4a.branch =")
-          ]
-          lines.append("")
-          lines.append("p4a.branch = develop")
-          spec.write_text("\\n".join(lines) + "\\n", encoding="utf-8")
-          print("Set p4a.branch = develop in buildozer.spec")
-          PY
-          # Remove a cached checkout of p4a master so Buildozer
-          # must clone the selected develop branch on this run.
           rm -rf .buildozer/android/platform/python-for-android
 
       - name: Build debug APK
+        shell: bash
         run: |
           yes | buildozer -v android debug
 
       - name: Upload APK
-        if: always()
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: SmsMessenger-debug-apk
           path: bin/*.apk
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 14
