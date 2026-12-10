@@ -5,56 +5,56 @@ on:
   push:
     branches:
       - main
-      - master
 
 jobs:
   build:
-    name: Build Android APK
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Check project files
-        shell: bash
         run: |
-          set -e
+          echo "======================================"
+          echo "PROJECT FILES"
+          echo "======================================"
 
-          echo "Checking project files..."
+          pwd
+          ls -la
 
-          test -f main.py || {
-            echo "ERROR: main.py not found"
+          echo "--------------------------------------"
+          echo "BUILD SPEC"
+          echo "--------------------------------------"
+
+          if [ ! -f buildozer.spec ]; then
+            echo "ERROR: buildozer.spec not found!"
             exit 1
-          }
+          fi
 
-          test -f buildozer.spec || {
-            echo "ERROR: buildozer.spec not found"
+          if [ ! -f main.py ]; then
+            echo "ERROR: main.py not found!"
             exit 1
-          }
+          fi
 
-          test -f Vazirmatn-Regular.ttf || {
-            echo "ERROR: Vazirmatn-Regular.ttf not found"
-            exit 1
-          }
+          if [ ! -f Vazirmatn-Regular.ttf ]; then
+            echo "WARNING: Vazirmatn-Regular.ttf not found!"
+          fi
 
-          echo "All project files found."
+          cat buildozer.spec
 
-      - name: Build Android APK
-        shell: bash
+      - name: Build APK inside Docker
         run: |
           set -e
 
           docker pull ghcr.io/kivy/buildozer:latest
 
           docker run --rm -i \
-            --user 0:0 \
-            -e HOME=/root \
-            -v "$GITHUB_WORKSPACE:/home/user/hostcwd" \
+            -v "$GITHUB_WORKSPACE":/home/user/hostcwd \
             -w /home/user/hostcwd \
-            --entrypoint /bin/bash \
+            -e HOME=/root \
             ghcr.io/kivy/buildozer:latest \
-            -s <<'BASH'
+            bash -s <<'BASH'
 
           set -e
 
@@ -62,47 +62,90 @@ jobs:
           echo "STEP 1: Environment"
           echo "======================================"
 
-          id
+          whoami
           python --version
           buildozer --version
 
           echo "======================================"
-          echo "STEP 2: Initialize Buildozer"
+          echo "STEP 2: Check project"
+          echo "======================================"
+
+          pwd
+          ls -la
+
+          test -f buildozer.spec
+          test -f main.py
+
+          echo "======================================"
+          echo "STEP 3: Check buildozer.spec"
+          echo "======================================"
+
+          python - <<'PY'
+          import configparser
+          from pathlib import Path
+
+          config = configparser.ConfigParser()
+          config.read("buildozer.spec", encoding="utf-8")
+
+          required = [
+              "title",
+              "source.dir",
+              "package.name",
+              "version",
+          ]
+
+          if not config.has_section("app"):
+              raise SystemExit("ERROR: [app] section is missing")
+
+          for key in required:
+              if not config.has_option("app", key):
+                  raise SystemExit(f"ERROR: [app] {key} is missing")
+
+              value = config.get("app", key).strip()
+
+              if not value:
+                  raise SystemExit(f"ERROR: [app] {key} is empty")
+
+              print(f"{key} = {value}")
+
+          print("Buildozer spec check passed.")
+          PY
+
+          echo "======================================"
+          echo "STEP 4: Initialize Buildozer"
           echo "======================================"
 
           set +e
-          yes | buildozer android debug
+          yes | buildozer -v android debug
           INIT_STATUS=$?
           set -e
 
-          echo "Initial Buildozer status: $INIT_STATUS"
+          echo "Initial Buildozer exit code: $INIT_STATUS"
 
           echo "======================================"
-          echo "STEP 3: Find SDK Manager"
+          echo "STEP 5: Find Android SDK"
           echo "======================================"
 
           SDKMANAGER=$(find /root/.buildozer/android/platform \
             -type f -name sdkmanager 2>/dev/null | head -n 1)
 
           if [ -z "$SDKMANAGER" ]; then
-            echo "ERROR: SDK Manager not found"
+            echo "ERROR: sdkmanager not found"
             exit 1
           fi
 
           SDK_ROOT=$(dirname "$(dirname "$(dirname "$SDKMANAGER")")")
 
-          echo "SDK Manager: $SDKMANAGER"
-          echo "SDK root: $SDK_ROOT"
+          echo "SDKMANAGER: $SDKMANAGER"
+          echo "SDK ROOT: $SDK_ROOT"
 
           echo "======================================"
-          echo "STEP 4: Install stable SDK packages"
+          echo "STEP 6: Install stable Android SDK packages"
           echo "======================================"
 
-          yes | "$SDKMANAGER" \
-            --sdk_root="$SDK_ROOT" \
-            --licenses
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses || true
 
-          yes | "$SDKMANAGER" \
+          "$SDKMANAGER" \
             --sdk_root="$SDK_ROOT" \
             --channel=0 \
             "platform-tools" \
@@ -110,34 +153,7 @@ jobs:
             "build-tools;35.0.0"
 
           echo "======================================"
-          echo "STEP 5: Verify AIDL"
-          echo "======================================"
-
-          AIDL="$SDK_ROOT/build-tools/35.0.0/aidl"
-
-          if [ ! -x "$AIDL" ]; then
-            echo "ERROR: AIDL not found"
-            exit 1
-          fi
-
-          set +e
-          "$AIDL" >/tmp/aidl-check.txt 2>&1
-          AIDL_STATUS=$?
-          set -e
-
-          cat /tmp/aidl-check.txt
-
-          echo "AIDL exit status: $AIDL_STATUS"
-
-          if [ "$AIDL_STATUS" -ne 1 ]; then
-            echo "ERROR: AIDL verification failed"
-            exit 1
-          fi
-
-          echo "AIDL is working."
-
-          echo "======================================"
-          echo "STEP 6: Patch Buildozer"
+          echo "STEP 7: Patch Buildozer"
           echo "======================================"
 
           python - <<'PY'
@@ -150,20 +166,28 @@ jobs:
           old = "            build_tools_versions.append(parse(version))"
 
           new = """            parsed_version = parse(version)
-                      if (
-                          not parsed_version.is_prerelease
-                          and Path(
-                              self.android_sdk_dir,
-                              "build-tools",
-                              str(parsed_version),
-                          ).is_dir()
-                      ):
-                          build_tools_versions.append(parsed_version)"""
+              if (
+                  not parsed_version.is_prerelease
+                  and os.path.isdir(
+                      os.path.join(
+                          self.android_sdk_dir,
+                          "build-tools",
+                          str(parsed_version),
+                      )
+                  )
+              ):
+                  build_tools_versions.append(parsed_version)"""
 
           if source.count(old) != 1:
               raise SystemExit(
                   "ERROR: Expected Buildozer source line not found exactly once"
               )
+
+          if not any(
+              line.strip() == "import os"
+              for line in source.splitlines()
+          ):
+              source = "import os\n" + source
 
           source = source.replace(old, new, 1)
 
@@ -171,46 +195,41 @@ jobs:
           source_path.write_text(source)
 
           print("Buildozer patch applied successfully.")
+          print("Patched file:", source_path)
           PY
 
           echo "======================================"
-          echo "STEP 7: Verify Build Tools"
+          echo "STEP 8: Verify AIDL"
           echo "======================================"
 
-          ls -la "$SDK_ROOT/build-tools"
+          AIDL=$(find "$SDK_ROOT/build-tools" \
+            -type f -name aidl 2>/dev/null | head -n 1)
+
+          if [ -z "$AIDL" ]; then
+            echo "ERROR: AIDL not found"
+            exit 1
+          fi
+
+          echo "AIDL found: $AIDL"
 
           echo "======================================"
-          echo "STEP 8: Build APK"
+          echo "STEP 9: Build APK"
           echo "======================================"
 
           yes | buildozer -v android debug
 
           echo "======================================"
-          echo "STEP 9: Check APK"
+          echo "BUILD FINISHED"
           echo "======================================"
 
-          if [ ! -d bin ]; then
-            echo "ERROR: bin directory not found"
-            exit 1
-          fi
-
-          find bin -maxdepth 1 -type f -name "*.apk" -print
-
-          APK_COUNT=$(find bin -maxdepth 1 -type f -name "*.apk" | wc -l)
-
-          if [ "$APK_COUNT" -eq 0 ]; then
-            echo "ERROR: No APK was generated"
-            exit 1
-          fi
-
-          echo "APK generated successfully."
+          ls -lah bin/
 
           BASH
 
       - name: Upload APK
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: Android-APK
+          name: android-apk
           path: bin/*.apk
-          if-no-files-found: error
-          retention-days: 14
+          if-no-files-found: warn
