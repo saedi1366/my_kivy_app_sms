@@ -48,7 +48,7 @@ jobs:
       - name: Install Buildozer
         run: |
           python -m pip install --upgrade pip setuptools wheel
-          python -m pip install buildozer
+          python -m pip install buildozer Cython==0.29.36
 
       # Buildozer may select a preview-only Android Build Tools release
       # (for example 38.0.0rc1) from Google's package listing. Skip
