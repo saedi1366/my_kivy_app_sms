@@ -1,4 +1,4 @@
-
+```yaml
 name: Build Kivy APK
 
 on:
@@ -20,11 +20,38 @@ jobs:
             -v "${{ github.workspace }}:/home/user/hostcwd" \
             -w /home/user/hostcwd \
             ghcr.io/kivy/buildozer:latest \
-            -c "buildozer android debug"
+            -c '
+              set -e
+
+              SDK="$HOME/.buildozer/android/platform/android-sdk"
+
+              mkdir -p "$SDK"
+
+              SDKMANAGER=$(find "$SDK" -type f -name sdkmanager | head -n 1)
+
+              if [ -z "$SDKMANAGER" ]; then
+                echo "SDK Manager not found"
+                exit 1
+              fi
+
+              yes | "$SDKMANAGER" \
+                --sdk_root="$SDK" \
+                "platform-tools" \
+                "platforms;android-35" \
+                "build-tools;35.0.0"
+
+              if [ ! -f "$SDK/build-tools/35.0.0/aidl" ]; then
+                echo "AIDL installation failed"
+                exit 1
+              fi
+
+              buildozer android debug
+            '
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: kivy-apk
+          name: SmsMessenger-APK
           path: bin/*.apk
           if-no-files-found: error
+```
