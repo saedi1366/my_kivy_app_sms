@@ -6,6 +6,9 @@ package.name = smsmessenger
 package.domain = ir.mostafa
 version = 2.0
 
+p4a.branch = develop
+android.ndk = 29
+
 # مسیر فایل‌های پروژه
 source.dir = .
 source.include_exts = py,kv,png,jpg,jpeg,ttf,json
@@ -20,7 +23,7 @@ fullscreen = 0
 
 # تنظیمات اندروید
 android.minapi = 24
-android.api = 35
+android.api = 36
 android.archs = arm64-v8a
 
 # مجوزهای برنامه
