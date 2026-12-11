@@ -352,11 +352,23 @@ class SmsApp(App):
         return scroll, content
 
     def nav_button(self, label, icon, target, active=False):
-        btn = Button(text=fa(icon + "\n" + label), font_name=FONT, font_size=sp(11), bold=active,
-                     background_normal="", background_down="", background_color=(0, 0, 0, 0),
-                     color=PRIMARY if active else MUTED)
-        btn.bind(on_release=lambda *_: self.go(target))
-        return btn
+        btn = ActionButton(
+            icon + "\n" + label,
+            callback=lambda *_: self.go(target),
+            primary=False,
+            height=dp(60)
+        )
+    
+        btn.size_hint_x = 1
+        btn.font_size = sp(11)
+        btn.bold = active
+    
+        btn.normal_color = (0, 0, 0, 0)
+        btn.down_color = BORDER
+        btn.bg_color.rgba = btn.normal_color
+        btn.color = PRIMARY if active else MUTED
+
+    return btn
 
     def go(self, screen):
         self.screen_manager.current = screen
@@ -838,6 +850,7 @@ class SmsApp(App):
 # ابزار تشخیص خطای شروع برنامه
 # ==========================================
 
+
 def diagnostic_error_widget(app, stage, exc, details):
     error_text = (
         "STARTUP ERROR\n\n"
@@ -846,7 +859,6 @@ def diagnostic_error_widget(app, stage, exc, details):
         "Full details:\n" + str(details)
     )
 
-    # ذخیره خطا در حافظه داخلی برنامه
     try:
         log_dir = app.user_data_dir
         os.makedirs(log_dir, exist_ok=True)
@@ -859,7 +871,6 @@ def diagnostic_error_widget(app, stage, exc, details):
     except Exception:
         pass
 
-    # نمایش خطا روی صفحه
     layout = BoxLayout(
         orientation="vertical",
         padding=dp(15),
@@ -871,7 +882,8 @@ def diagnostic_error_widget(app, stage, exc, details):
         size_hint_y=None,
         height=dp(45),
         font_size=sp(17),
-        bold=True
+        bold=True,
+        color=(0.05, 0.12, 0.25, 1)
     )
 
     layout.add_widget(title)
@@ -883,7 +895,8 @@ def diagnostic_error_widget(app, stage, exc, details):
         size_hint_y=None,
         halign="left",
         valign="top",
-        font_size=sp(12)
+        font_size=sp(12),
+        color=(0.05, 0.12, 0.25, 1)
     )
 
     error_label.text_size = (
