@@ -11,6 +11,7 @@ import json
 import time
 import re
 from datetime import datetime
+import traceback
 
 from kivy.app import App
 from kivy.clock import Clock
@@ -783,6 +784,164 @@ class SmsApp(App):
     def on_stop(self):
         self.stop_receiver()
         save_data()
+    # ==========================================
+# ابزار تشخیص خطای شروع برنامه
+# ==========================================
+
+def diagnostic_error_widget(app, stage, exc, details):
+    error_text = (
+        "STARTUP ERROR\n\n"
+        "Stage: " + str(stage) + "\n\n"
+        "Error: " + str(exc) + "\n\n"
+        "Full details:\n" + str(details)
+    )
+
+    # ذخیره خطا در حافظه داخلی برنامه
+    try:
+        log_dir = app.user_data_dir
+        os.makedirs(log_dir, exist_ok=True)
+
+        log_path = os.path.join(log_dir, "startup_error.txt")
+
+        with open(log_path, "w", encoding="utf-8") as file:
+            file.write(error_text)
+
+    except Exception:
+        pass
+
+    # نمایش خطا روی صفحه
+    layout = BoxLayout(
+        orientation="vertical",
+        padding=dp(15),
+        spacing=dp(10)
+    )
+
+    title = Label(
+        text="PROGRAM STARTUP ERROR",
+        size_hint_y=None,
+        height=dp(45),
+        font_size=sp(17),
+        bold=True
+    )
+
+    layout.add_widget(title)
+
+    scroll = ScrollView()
+
+    error_label = Label(
+        text=error_text,
+        size_hint_y=None,
+        halign="left",
+        valign="top",
+        font_size=sp(12)
+    )
+
+    error_label.text_size = (
+        max(100, Window.width - dp(55)),
+        None
+    )
+
+    error_label.bind(
+        texture_size=lambda instance, size:
+        setattr(instance, "height", size[1] + dp(20))
+    )
+
+    scroll.add_widget(error_label)
+    layout.add_widget(scroll)
+
+    return layout
+
+
+def diagnostic_show_error(app, stage, exc, details):
+    widget = diagnostic_error_widget(
+        app, stage, exc, details
+    )
+
+    try:
+        root = app.root
+
+        if isinstance(root, ScreenManager):
+            root.clear_widgets()
+
+            error_screen = Screen(
+                name="diagnostic_error"
+            )
+
+            error_screen.add_widget(widget)
+            root.add_widget(error_screen)
+            root.current = "diagnostic_error"
+
+        elif root is not None:
+            root.clear_widgets()
+            root.add_widget(widget)
+
+    except Exception:
+        pass
+
+
+# تشخیص خطاهای هنگام ساخت صفحات
+_original_build = SmsApp.build
+
+def diagnostic_build(self):
+    try:
+        return _original_build(self)
+
+    except Exception as exc:
+        details = traceback.format_exc()
+
+        return diagnostic_error_widget(
+            self,
+            "SmsApp.build()",
+            exc,
+            details
+        )
+
+
+SmsApp.build = diagnostic_build
+
+
+# تشخیص خطاهای هنگام شروع برنامه
+_original_on_start = SmsApp.on_start
+
+def diagnostic_on_start(self):
+    try:
+        return _original_on_start(self)
+
+    except Exception as exc:
+        details = traceback.format_exc()
+
+        diagnostic_show_error(
+            self,
+            "SmsApp.on_start()",
+            exc,
+            details
+        )
+
+
+SmsApp.on_start = diagnostic_on_start
+
+
+# تشخیص خطاهای دریافت مجوزها
+_original_permission_result = SmsApp.permission_result
+
+def diagnostic_permission_result(self, *args, **kwargs):
+    try:
+        return _original_permission_result(
+            self, *args, **kwargs
+        )
+
+    except Exception as exc:
+        details = traceback.format_exc()
+
+        diagnostic_show_error(
+            self,
+            "permission_result()",
+            exc,
+            details
+        )
+
+
+SmsApp.permission_result = diagnostic_permission_result
 
 
 if __name__ == "__main__":
