@@ -12,7 +12,6 @@ import time
 import re
 from datetime import datetime
 import traceback
-from kivy.uix.behaviors import ButtonBehavior
 
 
 from kivy.app import App
@@ -176,11 +175,15 @@ class Txt(Label):
         self.text_size = (max(0, self.width - dp(2)), self.height)
 
 
-class ActionButton(ButtonBehavior, Label):
+
+class ActionButton(Label):
     def __init__(self, text, callback=None, primary=False,
                  height=dp(46), **kwargs):
 
         super().__init__(**kwargs)
+
+        self.register_event_type("on_release")
+        self._pressed = False
 
         self.text = fa(text)
         self.font_name = FONT
@@ -194,7 +197,6 @@ class ActionButton(ButtonBehavior, Label):
 
         self.normal_color = PRIMARY if primary else PALE_BLUE
         self.down_color = PRIMARY_DARK if primary else BORDER
-
         self.color = SURFACE if primary else PRIMARY_DARK
 
         with self.canvas.before:
@@ -207,7 +209,6 @@ class ActionButton(ButtonBehavior, Label):
 
         self.bind(pos=self.update_background)
         self.bind(size=self.update_background)
-        self.bind(state=self.update_state)
 
         if callback:
             self.bind(on_release=callback)
@@ -216,11 +217,29 @@ class ActionButton(ButtonBehavior, Label):
         self.bg_rect.pos = self.pos
         self.bg_rect.size = self.size
 
-    def update_state(self, *_):
-        if self.state == "down":
+    def on_release(self, *args):
+        pass
+
+    def on_touch_down(self, touch):
+        if self.collide_point(*touch.pos):
+            self._pressed = True
             self.bg_color.rgba = self.down_color
-        else:
+            return True
+
+        return super().on_touch_down(touch)
+
+    def on_touch_up(self, touch):
+        if self._pressed:
+            self._pressed = False
             self.bg_color.rgba = self.normal_color
+
+            if self.collide_point(*touch.pos):
+                self.dispatch("on_release")
+
+            return True
+
+        return super().on_touch_up(touch)
+
 class Field(TextInput):
     def __init__(self, hint="", multiline=False, height=dp(48), **kwargs):
         super().__init__(**kwargs)
