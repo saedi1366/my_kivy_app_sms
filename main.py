@@ -350,7 +350,7 @@ class SmsApp(App):
         content.bind(minimum_height=content.setter("height"))
         scroll.add_widget(content)
         return scroll, content
-
+        
     def nav_button(self, label, icon, target, active=False):
         btn = ActionButton(
             icon + "\n" + label,
@@ -368,7 +368,7 @@ class SmsApp(App):
         btn.bg_color.rgba = btn.normal_color
         btn.color = PRIMARY if active else MUTED
 
-    return btn
+        return btn
 
     def go(self, screen):
         self.screen_manager.current = screen
