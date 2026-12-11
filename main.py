@@ -12,6 +12,8 @@ import time
 import re
 from datetime import datetime
 import traceback
+from kivy.uix.behaviors import ButtonBehavior
+
 
 from kivy.app import App
 from kivy.clock import Clock
@@ -174,22 +176,51 @@ class Txt(Label):
         self.text_size = (max(0, self.width - dp(2)), self.height)
 
 
-class ActionButton(Button):
-    def __init__(self, text, callback=None, primary=False, height=dp(46), **kwargs):
+class ActionButton(ButtonBehavior, Label):
+    def __init__(self, text, callback=None, primary=False,
+                 height=dp(46), **kwargs):
+
         super().__init__(**kwargs)
+
         self.text = fa(text)
         self.font_name = FONT
         self.font_size = sp(14)
         self.bold = True
+        self.halign = "center"
+        self.valign = "middle"
+
         self.size_hint_y = None
         self.height = height
-        self.background_normal = ""
-        self.background_down = ""
-        self.background_color = PRIMARY if primary else PALE_BLUE
+
+        self.normal_color = PRIMARY if primary else PALE_BLUE
+        self.down_color = PRIMARY_DARK if primary else BORDER
+
         self.color = SURFACE if primary else PRIMARY_DARK
-        self.bind(on_release=callback) if callback else None
 
+        with self.canvas.before:
+            self.bg_color = Color(*self.normal_color)
+            self.bg_rect = RoundedRectangle(
+                pos=self.pos,
+                size=self.size,
+                radius=[dp(12)]
+            )
 
+        self.bind(pos=self.update_background)
+        self.bind(size=self.update_background)
+        self.bind(state=self.update_state)
+
+        if callback:
+            self.bind(on_release=callback)
+
+    def update_background(self, *_):
+        self.bg_rect.pos = self.pos
+        self.bg_rect.size = self.size
+
+    def update_state(self, *_):
+        if self.state == "down":
+            self.bg_color.rgba = self.down_color
+        else:
+            self.bg_color.rgba = self.normal_color
 class Field(TextInput):
     def __init__(self, hint="", multiline=False, height=dp(48), **kwargs):
         super().__init__(**kwargs)
