@@ -1,33 +1,26 @@
 # -*- coding: utf-8 -*-
-"""SmsMessenger - Kivy Android SMS client.
+"""SmsMessenger - Kivy Android SMS client."""
 
-Notes:
-- SMS/contact access requires Android runtime permissions.
-- Sending is submitted through Android SmsManager; carrier delivery is not guaranteed.
-- This app filters messages in its own interface; it does not block them at system level.
-"""
 import os
 import json
 import time
 import re
 import functools
 import threading
-from datetime import datetime
 import traceback
 import hashlib
+from datetime import datetime
 
 
 from kivy.app import App
-from kivy.clock import Clock, mainthread
+from kivy.clock import Clock
 from kivy.core.text import LabelBase
 from kivy.core.window import Window
 from kivy.metrics import dp, sp
 from kivy.utils import platform
 from kivy.graphics import Color, RoundedRectangle
 from kivy.uix.boxlayout import BoxLayout
-from kivy.uix.floatlayout import FloatLayout
 from kivy.uix.label import Label
-from kivy.uix.button import Button
 from kivy.uix.textinput import TextInput
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.screenmanager import ScreenManager, Screen, SlideTransition
@@ -94,13 +87,9 @@ SPAM_KEYWORDS = list(DEFAULT_KEYWORDS)
 MESSAGES = []
 CONTACTS = []
 
-# شماره‌های مسدودشده (set برای جست‌وجوی O(1))
 BLOCKED_NUMBERS = set()
-
-# شناسه پیام‌های تبلیغاتی که کاربر از برنامه حذف کرده است (set برای O(1))
 DELETED_SPAM_IDS = set()
 
-# قفل برای جلوگیری از دسترسی هم‌زمان رشته‌ها به داده‌ها
 _DATA_LOCK = threading.RLock()
 
 
@@ -129,7 +118,6 @@ def load_data():
         if not isinstance(deleted, list):
             deleted = []
 
-        # نرمال‌سازی شماره‌ها و شناسه‌ها به set
         blocked_set = set()
         for n in blocked:
             norm = _normalize_number(n)
@@ -432,17 +420,15 @@ class EmptyState(BoxLayout):
         self.add_widget(Widget(size_hint_y=0.65))
 
 
-# -------------------- helpers (cached) --------------------
-_norm_cache = {}
-
-
+# -------------------- helpers --------------------
 @functools.lru_cache(maxsize=8192)
 def _normalize_number_cached(number):
     return re.sub(r"[^0-9+]", "", str(number or ""))
 
 
 def _normalize_number(number):
-    """Cached normalize_number — key must be hashable."""
+    if number is None:
+        return ""
     try:
         return _normalize_number_cached(number)
     except TypeError:
@@ -459,7 +445,6 @@ def _message_id_raw(number, timestamp, body):
 
 
 def message_id(item):
-    # اگر از قبل کش شده، برگردان
     cached = item.get("_id")
     if cached:
         return cached
@@ -488,15 +473,12 @@ def is_number_blocked(number):
 def is_message_hidden(item):
     number = item.get("sender") or item.get("address", "")
 
-    # پیام‌های شماره‌های بلاک‌شده
     if is_number_blocked(number):
         return True
 
-    # پیام‌های تبلیغاتی
     if item.get("spam", False):
         return True
 
-    # پیام‌های تبلیغاتی حذف‌شده
     if message_id(item) in DELETED_SPAM_IDS:
         return True
 
@@ -574,10 +556,8 @@ class SmsApp(App):
         self.spam_selection_mode = False
         self._select_mode = False
         self._selected_messages = []
-        # تایمر debounce برای جست‌وجو
         self._conv_search_event = None
         self._contact_search_event = None
-        # کش لایه‌ی نام مخاطبین
         self._contact_name_cache = {}
         self._build_contact_name_cache()
         self.build_home()
@@ -601,8 +581,17 @@ class SmsApp(App):
         self._build_contact_name_cache()
 
     # -------- shared helpers --------
-    @mainthread
     def set_status(self, message):
+        """Safe from any thread — always dispatches to main thread."""
+        try:
+            Clock.schedule_once(
+                lambda dt, m=message: self._set_status_ui(m), 0
+            )
+        except Exception as exc:
+            print("set_status dispatch error:", exc)
+        print("STATUS:", message)
+
+    def _set_status_ui(self, message):
         if hasattr(self, "status_text"):
             self.status_text.text = fa(message)
 
@@ -611,8 +600,6 @@ class SmsApp(App):
 
         if hasattr(self, "settings_status"):
             self.settings_status.text = fa(message)
-
-        print("STATUS:", message)
 
     def open_change_password(self, *_):
         from kivy.uix.popup import Popup
@@ -998,14 +985,23 @@ class SmsApp(App):
 
         self.spam_list.clear_widgets()
 
-        spam_messages = [
-            item for item in MESSAGES
-            if item.get("spam", False)
-            and not is_number_blocked(
+        with _DATA_LOCK:
+            messages_snapshot = list(MESSAGES)
+            blocked_snapshot = set(BLOCKED_NUMBERS)
+            deleted_snapshot = set(DELETED_SPAM_IDS)
+
+        spam_messages = []
+        for item in messages_snapshot:
+            if not item.get("spam", False):
+                continue
+            num = _normalize_number(
                 item.get("sender") or item.get("address", "")
             )
-            and message_id(item) not in DELETED_SPAM_IDS
-        ]
+            if num in blocked_snapshot:
+                continue
+            if message_id(item) in deleted_snapshot:
+                continue
+            spam_messages.append(item)
 
         spam_messages.sort(
             key=lambda x: int(x.get("time", 0)),
@@ -1164,7 +1160,6 @@ class SmsApp(App):
             messages_snapshot = list(MESSAGES)
             blocked_snapshot = set(BLOCKED_NUMBERS)
             deleted_snapshot = set(DELETED_SPAM_IDS)
-            keywords_lower = [str(w).lower() for w in SPAM_KEYWORDS if w]
 
         name_cache = self._contact_name_cache
 
@@ -1178,7 +1173,6 @@ class SmsApp(App):
 
             key = _normalize_number(number_raw) or number_raw
 
-            # فیلترهای inline برای سرعت
             if key in blocked_snapshot:
                 continue
             if item.get("spam", False):
@@ -1265,13 +1259,8 @@ class SmsApp(App):
             self.conversation_list.add_widget(card)
 
     def _open_card(self, widget, touch, number, name):
-        # فقط روی خود کارت (نه فرزندان) واکنش نشان بده
         if not widget.collide_point(*touch.pos):
             return False
-        # اگر لمس روی فرزند بوده، اجازه بده رفتار فرزند اجرا شود
-        if isinstance(widget, RoundedPanel):
-            # بررسی اینکه touch روی کارت اصلی است نه فرزند
-            pass
         self.open_chat(number, name)
         return True
 
@@ -1306,13 +1295,14 @@ class SmsApp(App):
         with _DATA_LOCK:
             messages_snapshot = list(MESSAGES)
             deleted_snapshot = set(DELETED_SPAM_IDS)
+            blocked_snapshot = set(BLOCKED_NUMBERS)
 
         items = []
         for m in messages_snapshot:
             num = _normalize_number(m.get("sender") or m.get("address"))
             if num != target:
                 continue
-            if is_number_blocked(num):
+            if num in blocked_snapshot:
                 continue
             if m.get("spam", False):
                 continue
@@ -1340,7 +1330,6 @@ class SmsApp(App):
 
             body_text = str(item.get("body", ""))
 
-            # محاسبه‌ی ارتفاع بر اساس طول متن (تقریبی)
             line_count = max(1, (len(body_text) // 38) + 1)
             bubble_height = dp(20) + min(line_count, 6) * dp(20)
 
@@ -1642,7 +1631,6 @@ class SmsApp(App):
 
             old_text = item.get("body", "")
             item["body"] = new_text
-            # شناسه تغییر می‌کند → کش را پاک کن
             item.pop("_id", None)
 
             if not save_data():
@@ -2147,6 +2135,7 @@ class SmsApp(App):
                     "ارسال ناموفق بود و بازگردانی تاریخچه هم با خطا مواجه شد."
                 )
 
+    # -------- contact loading (background thread) --------
     def load_contacts_android(self):
         global CONTACTS
         try:
@@ -2166,7 +2155,7 @@ class SmsApp(App):
                 while cursor.moveToNext():
                     name = cursor.getString(name_col) if name_col >= 0 else ""
                     number = cursor.getString(number_col) if number_col >= 0 else ""
-                    if number:
+                    if number and str(number).strip():
                         results.append({
                             "name": str(name or number),
                             "number": str(number)
@@ -2181,16 +2170,22 @@ class SmsApp(App):
             with _DATA_LOCK:
                 CONTACTS = sorted_contacts
             self.contacts_loaded = True
-            # روی رشته اصلی بروزرسانی کن
+            print("Contacts loaded:", len(CONTACTS))
             Clock.schedule_once(self._after_contacts_loaded, 0)
         except Exception as exc:
+            details = traceback.format_exc()
             print("Contacts query error:", exc)
+            print(details)
             self.set_status("خواندن مخاطبین ناموفق بود: " + str(exc))
 
     def _after_contacts_loaded(self, *_):
         self._invalidate_contact_cache()
         self.refresh_contacts()
+        # اگر در صفحه اصلی هستیم، نام‌ها رو تازه کنیم
+        if self.screen_manager.current == "home":
+            self.refresh_conversations()
 
+    # -------- SMS loading (background thread) --------
     def load_sms_android(self):
         cursor = None
 
@@ -2201,6 +2196,7 @@ class SmsApp(App):
             uri = Uri.parse("content://sms")
             resolver = mActivity.getContentResolver()
 
+            print("SMS: querying content://sms ...")
             cursor = resolver.query(
                 uri,
                 ["address", "body", "date", "type"],
@@ -2208,8 +2204,8 @@ class SmsApp(App):
                 None,
                 "date DESC"
             )
+            print("SMS: cursor =", cursor)
 
-            # اسنپ‌شات امن از داده‌های فعلی
             with _DATA_LOCK:
                 existing_messages = list(MESSAGES)
                 deleted_snapshot = set(DELETED_SPAM_IDS)
@@ -2235,16 +2231,21 @@ class SmsApp(App):
                 type_col = cursor.getColumnIndex("type")
 
                 while cursor.moveToNext():
-                    address = cursor.getString(address_col)
-                    body = cursor.getString(body_col)
+                    address_raw = cursor.getString(address_col)
+                    body_raw = cursor.getString(body_col)
                     date = cursor.getLong(date_col)
                     kind = cursor.getInt(type_col)
 
-                    if not address or body is None:
+                    # اصلاح باگ: چک None قبل از str
+                    if address_raw is None or body_raw is None:
                         continue
 
-                    address = str(address)
-                    body = str(body)
+                    address = str(address_raw).strip()
+                    body = str(body_raw).strip()
+
+                    if not address or not body:
+                        continue
+
                     date = int(date)
 
                     key = (
@@ -2263,7 +2264,7 @@ class SmsApp(App):
                         item["type"] = (
                             "sent" if kind == 2 else "received"
                         )
-                        item.pop("_id", None)  # شناسه بازسازی شود
+                        item.pop("_id", None)
                     else:
                         item = {
                             "sender": address,
@@ -2278,7 +2279,6 @@ class SmsApp(App):
                         and any(w and w in body_lower for w in keywords_lower)
                     )
 
-                    # فقط یک‌بار message_id (که کش می‌شود)
                     if message_id(item) in deleted_snapshot:
                         continue
 
@@ -2296,6 +2296,8 @@ class SmsApp(App):
             with _DATA_LOCK:
                 MESSAGES[:] = loaded
 
+            print("SMS: loaded", len(loaded), "messages")
+
             if not save_data():
                 self.set_status(
                     "پیام‌ها خوانده شدند، اما ذخیره اطلاعات ناموفق بود."
@@ -2308,9 +2310,17 @@ class SmsApp(App):
                 lambda dt: self.refresh_conversations(),
                 0
             )
+            # اگر در چت هستیم، رفرش کنیم
+            if self.screen_manager.current == "chat" and self.current_number:
+                Clock.schedule_once(
+                    lambda dt: self.refresh_chat_messages(),
+                    0
+                )
 
         except Exception as exc:
+            details = traceback.format_exc()
             print("SMS provider query error:", exc)
+            print(details)
             self.set_status(
                 "خواندن صندوق پیامک ممکن نشد: " + str(exc)
             )
@@ -2337,25 +2347,28 @@ class SmsApp(App):
                 Permission.SEND_SMS,
                 Permission.READ_CONTACTS,
             ]
-            # POST_NOTIFICATIONS فقط روی Android 13+ لازم است
             try:
                 if hasattr(Permission, "POST_NOTIFICATIONS"):
                     required.append(Permission.POST_NOTIFICATIONS)
             except Exception:
                 pass
+            print("Requesting permissions:", required)
             request_permissions(required, self.permission_result)
         except Exception as exc:
+            details = traceback.format_exc()
+            print("Permission request error:", exc)
+            print(details)
             self.set_status("خطای درخواست مجوز: " + str(exc))
 
     def permission_result(self, permissions, grants):
-        # نرمال‌سازی grants به لیست bool
+        print("permission_result:", permissions, grants)
+
         try:
             grant_list = list(grants)
         except Exception:
             grant_list = []
 
         if not grant_list and grants:
-            # بعضی نسخه‌ها dict برمی‌گردانند
             try:
                 grant_list = [grants.get(p, False) for p in permissions]
             except Exception:
@@ -2371,12 +2384,23 @@ class SmsApp(App):
             if not granted
         ]
         if denied:
-            self.set_status("برای استفاده کامل، مجوز پیامک و مخاطبین باید تأیید شود.")
+            print("Denied permissions:", denied)
+            self.set_status(
+                "برای استفاده کامل، مجوز پیامک و مخاطبین باید تأیید شود."
+            )
             return
+
         self.permission_ready = True
         self.set_status("مجوزها تأیید شدند؛ در حال خواندن پیام‌ها و مخاطبین…")
-        threading.Thread(target=self.load_contacts_android, daemon=True).start()
-        threading.Thread(target=self.load_sms_android, daemon=True).start()
+
+        # اجرای لود در رشته‌های جدا — set_status خودش thread-safe است
+        threading.Thread(
+            target=self.load_contacts_android, daemon=True
+        ).start()
+        threading.Thread(
+            target=self.load_sms_android, daemon=True
+        ).start()
+
         Clock.schedule_once(lambda dt: self.start_receiver(), 2.0)
 
     def start_receiver(self):
@@ -2391,6 +2415,9 @@ class SmsApp(App):
             self.receiver_started = True
             self.set_status("دریافت پیامک جدید فعال است.")
         except Exception as exc:
+            details = traceback.format_exc()
+            print("Receiver start error:", exc)
+            print(details)
             self.set_status("فعال‌سازی دریافت پیامک ناموفق بود: " + str(exc))
 
     def stop_receiver(self):
@@ -2402,8 +2429,7 @@ class SmsApp(App):
             self.receiver_started = False
 
     def on_sms_received(self, context, intent):
-        """این متد از رشته‌ی بومی اندروید صدا زده می‌شود.
-        تمام کارهای مربوط به داده را به رشته‌ی اصلی Kivy منتقل می‌کنیم."""
+        """از رشته‌ی بومی اندروید — همه چیز به رشته اصلی منتقل می‌شود."""
         try:
             extras = intent.getExtras()
             if extras is None:
@@ -2420,7 +2446,6 @@ class SmsApp(App):
             except Exception:
                 fmt = None
 
-            # pdus ممکن است آرایه جاوا باشد
             pdu_list = []
             try:
                 size = pdus.size()
@@ -2436,7 +2461,8 @@ class SmsApp(App):
             for pdu in pdu_list:
                 try:
                     try:
-                        sms = SmsMessage.createFromPdu(pdu, fmt) if fmt else SmsMessage.createFromPdu(pdu)
+                        sms = (SmsMessage.createFromPdu(pdu, fmt)
+                               if fmt else SmsMessage.createFromPdu(pdu))
                     except Exception:
                         sms = SmsMessage.createFromPdu(pdu)
 
@@ -2458,10 +2484,12 @@ class SmsApp(App):
                 )
 
         except Exception as exc:
+            details = traceback.format_exc()
             print("SMS receiver error:", exc)
+            print(details)
 
-    @mainthread
     def _handle_incoming_sms(self, parsed_items):
+        # این متد روی رشته اصلی اجرا می‌شود (از طریق Clock)
         with _DATA_LOCK:
             keywords_lower = [str(w).lower() for w in SPAM_KEYWORDS if w]
             existing_ids = set()
@@ -2469,8 +2497,11 @@ class SmsApp(App):
                 existing_ids.add(message_id(existing))
 
             changed = False
+            any_spam = False
             for sender, body, timestamp in parsed_items:
                 spam = is_spam_body(body, keywords_lower)
+                if spam:
+                    any_spam = True
 
                 new_message = {
                     "sender": sender,
@@ -2495,17 +2526,13 @@ class SmsApp(App):
             self.set_status("ذخیره پیامک جدید ناموفق بود.")
             return
 
-        # بررسی اینکه آیا پیامک تبلیغاتی بود
-        has_spam = any(
-            is_spam_body(body) for _, body, _ in parsed_items
-        )
-
-        if has_spam:
+        if any_spam:
             self.set_status(
                 "یک پیام تبلیغاتی در بخش پیام‌های فیلترشده ذخیره شد."
             )
             if self.screen_manager.current == "spam":
                 self.refresh_spam_view()
+            # صفحه اصلی هم رفرش نمی‌شود چون تبلیغاتی است
         else:
             self.refresh_conversations()
             if self.screen_manager.current == "chat":
@@ -2525,7 +2552,6 @@ class SmsApp(App):
 
     def on_stop(self):
         self.stop_receiver()
-        # unbind از Window
         try:
             Window.unbind(on_request_close=self.on_request_close)
             Window.unbind(on_keyboard=self.on_keyboard)
@@ -2633,7 +2659,6 @@ def diagnostic_show_error(app, stage, exc, details):
         pass
 
 
-# تشخیص خطاهای هنگام ساخت صفحات
 _original_build = SmsApp.build
 
 def diagnostic_build(self):
@@ -2654,7 +2679,6 @@ def diagnostic_build(self):
 SmsApp.build = diagnostic_build
 
 
-# تشخیص خطاهای هنگام شروع برنامه
 _original_on_start = SmsApp.on_start
 
 def diagnostic_on_start(self):
@@ -2675,7 +2699,6 @@ def diagnostic_on_start(self):
 SmsApp.on_start = diagnostic_on_start
 
 
-# تشخیص خطاهای دریافت مجوزها
 _original_permission_result = SmsApp.permission_result
 
 def diagnostic_permission_result(self, *args, **kwargs):
@@ -2699,4 +2722,4 @@ SmsApp.permission_result = diagnostic_permission_result
 
 
 if __name__ == "__main__":
-    SmsApp().run()
+    SmsApp.run()
