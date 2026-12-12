@@ -71,7 +71,8 @@ DEFAULT_KEYWORDS = [
     "هدیه", "جشنواره", "برنده", "قرعه‌کشی", "شارژ رایگان",
     "اینترنت رایگان", "وام", "سود", "سرمایه‌گذاری", "ثبت‌نام", "فرصت شغلی"
 ]
-PASSWORD = "1234"
+DEFAULT_PASSWORD = "1234"
+APP_PASSWORD = DEFAULT_PASSWORD
 
 # -------------------- Storage --------------------
 def app_data_dir():
@@ -91,32 +92,57 @@ CONTACTS = []
 
 
 def load_data():
-    global SPAM_KEYWORDS, MESSAGES
+    global SPAM_KEYWORDS, MESSAGES, APP_PASSWORD
+
     try:
         with open(DATA_FILE, "r", encoding="utf-8") as file:
             data = json.load(file)
+
         SPAM_KEYWORDS = data.get("keywords", list(DEFAULT_KEYWORDS))
         MESSAGES = data.get("messages", [])
+        APP_PASSWORD = data.get("password", DEFAULT_PASSWORD)
+
         if not isinstance(SPAM_KEYWORDS, list):
             SPAM_KEYWORDS = list(DEFAULT_KEYWORDS)
+
         if not isinstance(MESSAGES, list):
             MESSAGES = []
+
+        if not isinstance(APP_PASSWORD, str) or not APP_PASSWORD:
+            APP_PASSWORD = DEFAULT_PASSWORD
+
     except Exception:
         SPAM_KEYWORDS = list(DEFAULT_KEYWORDS)
         MESSAGES = []
+        APP_PASSWORD = DEFAULT_PASSWORD
 
 
 def save_data():
     try:
         os.makedirs(DATA_DIR, exist_ok=True)
-        payload = {"keywords": SPAM_KEYWORDS, "messages": MESSAGES[-1000:]}
+
+        payload = {
+            "keywords": SPAM_KEYWORDS,
+            "messages": MESSAGES[-1000:],
+            "password": APP_PASSWORD
+        }
+
         temp = DATA_FILE + ".tmp"
+
         with open(temp, "w", encoding="utf-8") as file:
-            json.dump(payload, file, ensure_ascii=False, indent=2)
+            json.dump(
+                payload,
+                file,
+                ensure_ascii=False,
+                indent=2
+            )
+
         os.replace(temp, DATA_FILE)
+        return True
+
     except Exception as exc:
         print("Save error:", exc)
-
+        return False
 load_data()
 
 # -------------------- Android bridge --------------------
@@ -327,15 +353,110 @@ class SmsApp(App):
         self.build_chat()
         self.build_contacts()
         self.build_settings()
+        Window.bind(on_keyboard=self.on_keyboard)
         return self.screen_manager
 
     # -------- shared helpers --------
     def set_status(self, message):
         if hasattr(self, "status_text"):
             self.status_text.text = fa(message)
+    
         if hasattr(self, "chat_status"):
             self.chat_status.text = fa(message)
+    
+        if hasattr(self, "settings_status"):
+            self.settings_status.text = fa(message)
+
         print("STATUS:", message)
+    def open_change_password(self, *_):
+        from kivy.uix.popup import Popup
+
+        content = BoxLayout(
+            orientation="vertical",
+            spacing=dp(10),
+            padding=dp(14)
+        )
+
+        current = Field("رمز فعلی", height=dp(45))
+        current.password = True
+
+        new_password = Field("رمز جدید", height=dp(45))
+        new_password.password = True
+
+        confirm = Field("تکرار رمز جدید", height=dp(45))
+        confirm.password = True
+
+        status = Txt(
+            "",
+            size=sp(11),
+            color=RED,
+            size_hint_y=None,
+            height=dp(25)
+        )
+
+        content.add_widget(current)
+        content.add_widget(new_password)
+        content.add_widget(confirm)
+        content.add_widget(status)
+
+        popup = Popup(
+            title="تغییر رمز عبور",
+            content=content,
+            size_hint=(0.9, None),
+            height=dp(370),
+            auto_dismiss=False
+        )
+
+        def save_new_password(*_):
+            global APP_PASSWORD
+
+            old = current.text.strip()
+            new = new_password.text.strip()
+            repeated = confirm.text.strip()
+
+            if old != APP_PASSWORD:
+                status.text = fa("رمز فعلی اشتباه است.")
+                return
+
+            if not new:
+                status.text = fa("رمز جدید را وارد کنید.")
+                return
+
+            if len(new) < 4:
+                status.text = fa("رمز باید حداقل ۴ کاراکتر باشد.")
+                return
+
+            if new != repeated:
+                status.text = fa("رمزهای جدید مطابقت ندارند.")
+                return
+
+            previous_password = APP_PASSWORD
+            APP_PASSWORD = new
+
+            if not save_data():
+                APP_PASSWORD = previous_password
+                status.text = fa("ذخیره رمز ناموفق بود.")
+                return
+
+            popup.dismiss()
+            self.set_status("رمز عبور با موفقیت تغییر کرد.")
+
+        content.add_widget(
+            ModernActionButton(
+                "ذخیره رمز جدید",
+                save_new_password,
+                primary=True
+            )
+        )
+
+        content.add_widget(
+            ModernActionButton(
+                "انصراف",
+                lambda *_: popup.dismiss()
+            )
+        )
+
+        popup.open()
 
     def make_topbar(self, title, subtitle=""):
         bar = BoxLayout(orientation="vertical", size_hint_y=None, height=dp(76), spacing=dp(2), padding=[dp(4), dp(2)])
@@ -378,6 +499,19 @@ class SmsApp(App):
             self.refresh_contacts()
         elif screen == "settings":
             self.refresh_settings_view()
+
+    def on_keyboard(self, window, key, scancode, codepoint, modifiers):
+        if key == 27:
+            current = self.screen_manager.current
+    
+            if current != "home":
+                if current == "settings":
+                    self.settings_unlocked = False
+    
+                self.go("home")
+                return True
+    
+        return False
 
     def build_home(self):
         root = BoxLayout(orientation="vertical", padding=[dp(16), dp(12), dp(16), dp(6)], spacing=dp(8))
@@ -596,6 +730,14 @@ class SmsApp(App):
         if not hasattr(self, "settings_content"):
             return
         self.settings_content.clear_widgets()
+        self.settings_status = Txt(
+            "",
+            size=sp(11),
+            color=GREEN,
+            size_hint_y=None,
+            height=dp(26)
+        )
+        self.settings_content.add_widget(self.settings_status)
         if not self.settings_unlocked:
             self.settings_content.add_widget(Txt("برای مدیریت فیلتر پیامک، رمز عبور را وارد کنید.", size=sp(13), color=MUTED, size_hint_y=None, height=dp(42)))
             self.password_input = Field("رمز عبور", height=dp(48))
@@ -611,11 +753,14 @@ class SmsApp(App):
         self.settings_content.add_widget(ModernActionButton("＋ افزودن کلمه", self.add_keyword, primary=True))
         scroll, self.keyword_list = self.make_scroll_list()
         self.settings_content.add_widget(scroll)
+        self.settings_content.add_widget(
+            ModernActionButton("تغییر رمز عبور", self.open_change_password)
+        )
         self.settings_content.add_widget(ModernActionButton("قفل کردن تنظیمات", self.lock_settings))
         self.refresh_keywords()
 
     def unlock_settings(self, *_):
-        if self.password_input.text != PASSWORD:
+        if self.password_input.text != APP_PASSWORD:
             self.set_status("رمز عبور اشتباه است.")
             self.password_input.text = ""
             return
@@ -633,23 +778,45 @@ class SmsApp(App):
             self.keyword_list.add_widget(row)
 
     def add_keyword(self, *_):
+        if not hasattr(self, "keyword_input"):
+            return
+    
         word = self.keyword_input.text.strip()
+    
         if not word:
             self.set_status("ابتدا یک کلمه وارد کنید.")
-        elif word in SPAM_KEYWORDS:
+            return
+    
+        if word in SPAM_KEYWORDS:
             self.set_status("این کلمه قبلاً ثبت شده است.")
-        else:
-            SPAM_KEYWORDS.append(word)
-            self.keyword_input.text = ""
-            save_data()
-            self.refresh_keywords()
-            self.set_status("کلمه اضافه شد.")
+            return
+    
+        SPAM_KEYWORDS.append(word)
+    
+        if not save_data():
+            SPAM_KEYWORDS.remove(word)
+            self.set_status("ذخیره کلمه ناموفق بود.")
+            return
+    
+        self.keyword_input.text = ""
+        self.refresh_keywords()
+        self.set_status("کلمه با موفقیت اضافه شد.")
 
     def remove_keyword(self, word):
-        if word in SPAM_KEYWORDS:
-            SPAM_KEYWORDS.remove(word)
-            save_data()
+        if word not in SPAM_KEYWORDS:
+            return
+    
+        index = SPAM_KEYWORDS.index(word)
+        SPAM_KEYWORDS.pop(index)
+    
+        if not save_data():
+            SPAM_KEYWORDS.insert(index, word)
             self.refresh_keywords()
+            self.set_status("حذف کلمه ذخیره نشد.")
+            return
+    
+        self.refresh_keywords()
+        self.set_status("کلمه با موفقیت حذف شد.")
 
     def lock_settings(self, *_):
         self.settings_unlocked = False
