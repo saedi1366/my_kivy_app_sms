@@ -176,7 +176,7 @@ class Txt(Label):
 
 
 
-class ActionButton(Label):
+class ModernActionButton(Label):
     def __init__(self, text, callback=None, primary=False,
                  height=dp(46), **kwargs):
 
@@ -352,7 +352,7 @@ class SmsApp(App):
         return scroll, content
         
     def nav_button(self, label, icon, target, active=False):
-        btn = ActionButton(
+        btn = ModernActionButton(
             icon + "\n" + label,
             callback=lambda *_: self.go(target),
             primary=False,
@@ -383,7 +383,7 @@ class SmsApp(App):
         root = BoxLayout(orientation="vertical", padding=[dp(16), dp(12), dp(16), dp(6)], spacing=dp(8))
         header = BoxLayout(size_hint_y=None, height=dp(54), spacing=dp(8))
         header.add_widget(Txt("پیام‌رسان", size=sp(23), bold=True))
-        new_btn = ActionButton("＋ پیام جدید", self.open_contacts, primary=True, height=dp(42), size_hint_x=None, width=dp(116))
+        new_btn = ModernActionButton("＋ پیام جدید", self.open_contacts, primary=True, height=dp(42), size_hint_x=None, width=dp(116))
         header.add_widget(new_btn)
         root.add_widget(header)
         self.status_text = Txt("در حال آماده‌سازی…", size=sp(11), color=MUTED, size_hint_y=None, height=dp(22))
@@ -407,7 +407,7 @@ class SmsApp(App):
     def build_chat(self):
         root = BoxLayout(orientation="vertical", padding=[dp(12), dp(8), dp(12), dp(8)], spacing=dp(8))
         header = BoxLayout(size_hint_y=None, height=dp(58), spacing=dp(8))
-        back = ActionButton("‹", lambda *_: self.go("home"), height=dp(42), size_hint_x=None, width=dp(46))
+        back = ModernActionButton("‹", lambda *_: self.go("home"), height=dp(42), size_hint_x=None, width=dp(46))
         back.font_size = sp(25)
         header.add_widget(back)
         title_box = BoxLayout(orientation="vertical", spacing=0)
@@ -430,7 +430,7 @@ class SmsApp(App):
         self.chat_input = Field("نوشتن پیام…", multiline=True, height=dp(46))
         self.chat_input.size_hint_x = 1
         composer.add_widget(self.chat_input)
-        send_btn = ActionButton("ارسال", self.send_from_chat, primary=True, height=dp(46), size_hint_x=None, width=dp(70))
+        send_btn = ModernActionButton("ارسال", self.send_from_chat, primary=True, height=dp(46), size_hint_x=None, width=dp(70))
         composer.add_widget(send_btn)
         root.add_widget(composer)
         self.chat.add_widget(root)
@@ -439,7 +439,7 @@ class SmsApp(App):
         root = BoxLayout(orientation="vertical", padding=[dp(16), dp(12), dp(16), dp(8)], spacing=dp(8))
         header = BoxLayout(size_hint_y=None, height=dp(48))
         header.add_widget(Txt("مخاطبین", size=sp(22), bold=True))
-        header.add_widget(ActionButton("بازگشت", lambda *_: self.go("home"), height=dp(40), size_hint_x=None, width=dp(82)))
+        header.add_widget(ModernActionButton("بازگشت", lambda *_: self.go("home"), height=dp(40), size_hint_x=None, width=dp(82)))
         root.add_widget(header)
         self.contact_search = Field("جست‌وجوی مخاطب یا شماره", height=dp(48))
         self.contact_search.bind(text=lambda *_: self.refresh_contacts())
@@ -452,7 +452,7 @@ class SmsApp(App):
         root = BoxLayout(orientation="vertical", padding=[dp(16), dp(12), dp(16), dp(10)], spacing=dp(9))
         header = BoxLayout(size_hint_y=None, height=dp(48))
         header.add_widget(Txt("تنظیمات", size=sp(22), bold=True))
-        header.add_widget(ActionButton("بازگشت", lambda *_: self.go("home"), height=dp(40), size_hint_x=None, width=dp(82)))
+        header.add_widget(ModernActionButton("بازگشت", lambda *_: self.go("home"), height=dp(40), size_hint_x=None, width=dp(82)))
         root.add_widget(header)
         self.settings_content = BoxLayout(orientation="vertical", spacing=dp(9))
         root.add_widget(self.settings_content)
@@ -563,7 +563,7 @@ class SmsApp(App):
             contacts = [c for c in contacts if query in c.get("name", "").lower() or query in c.get("number", "").lower()]
         if not contacts:
             self.contacts_list.add_widget(EmptyState("مخاطبی پیدا نشد", "مجوز مخاطبین را بررسی کنید یا شماره را دستی وارد کنید.", size_hint_y=None, height=dp(240)))
-            self.contacts_list.add_widget(ActionButton("ارسال به شماره دلخواه", self.manual_number_dialog, primary=True))
+            self.contacts_list.add_widget(ModernActionButton("ارسال به شماره دلخواه", self.manual_number_dialog, primary=True))
             return
         for contact in contacts:
             row = RoundedPanel(orientation="horizontal", size_hint_y=None, height=dp(64), padding=[dp(12), dp(7)], spacing=dp(10), bg=SURFACE)
@@ -577,7 +577,7 @@ class SmsApp(App):
             row.add_widget(Txt("›", size=sp(22), color=PRIMARY, align="center", size_hint_x=None, width=dp(24)))
             row.bind(on_touch_up=lambda obj, touch, n=contact.get("number"), nm=contact.get("name"): self._open_card(obj, touch, n, nm))
             self.contacts_list.add_widget(row)
-        self.contacts_list.add_widget(ActionButton("ارسال به شماره دلخواه", self.manual_number_dialog, primary=False))
+        self.contacts_list.add_widget(ModernActionButton("ارسال به شماره دلخواه", self.manual_number_dialog, primary=False))
 
     def manual_number_dialog(self, *_):
         self.current_number = ""
@@ -601,17 +601,17 @@ class SmsApp(App):
             self.password_input = Field("رمز عبور", height=dp(48))
             self.password_input.password = True
             self.settings_content.add_widget(self.password_input)
-            self.settings_content.add_widget(ActionButton("ورود به تنظیمات", self.unlock_settings, primary=True))
+            self.settings_content.add_widget(ModernActionButton("ورود به تنظیمات", self.unlock_settings, primary=True))
             self.settings_content.add_widget(Widget())
             self.settings_content.add_widget(Txt("نسخه ۲٫۰  •  پیام‌رسان هوشمند", size=sp(10), color=MUTED, align="center", size_hint_y=None, height=dp(28)))
             return
         self.settings_content.add_widget(Txt("مدیریت کلمات تبلیغاتی", size=sp(16), bold=True, size_hint_y=None, height=dp(34)))
         self.keyword_input = Field("کلمه یا عبارت جدید", height=dp(46))
         self.settings_content.add_widget(self.keyword_input)
-        self.settings_content.add_widget(ActionButton("＋ افزودن کلمه", self.add_keyword, primary=True))
+        self.settings_content.add_widget(ModernActionButton("＋ افزودن کلمه", self.add_keyword, primary=True))
         scroll, self.keyword_list = self.make_scroll_list()
         self.settings_content.add_widget(scroll)
-        self.settings_content.add_widget(ActionButton("قفل کردن تنظیمات", self.lock_settings))
+        self.settings_content.add_widget(ModernActionButton("قفل کردن تنظیمات", self.lock_settings))
         self.refresh_keywords()
 
     def unlock_settings(self, *_):
@@ -629,7 +629,7 @@ class SmsApp(App):
         for word in SPAM_KEYWORDS:
             row = RoundedPanel(orientation="horizontal", size_hint_y=None, height=dp(46), padding=[dp(10), dp(4)], spacing=dp(8), bg=SURFACE)
             row.add_widget(Txt(word, size=sp(12)))
-            row.add_widget(ActionButton("حذف", lambda *_args, w=word: self.remove_keyword(w), height=dp(34), size_hint_x=None, width=dp(62)))
+            row.add_widget(ModernActionButton("حذف", lambda *_args, w=word: self.remove_keyword(w), height=dp(34), size_hint_x=None, width=dp(62)))
             self.keyword_list.add_widget(row)
 
     def add_keyword(self, *_):
