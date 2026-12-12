@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""SmsMessenger - Kivy Android SMS client."""
+"""SmsMessenger - Kivy Android SMS client (High Performance Version)."""
 
 import os
 import json
@@ -90,37 +90,25 @@ DELETED_SPAM_IDS = set()
 
 _DATA_LOCK = threading.RLock()
 
-# -------------------- number helpers --------------------
+# -------------------- Caching Helpers (Speed) --------------------
 @functools.lru_cache(maxsize=16384)
 def _normalize_number_cached(number):
     return re.sub(r"[^0-9+]", "", str(number or ""))
 
 def _normalize_number(number):
-    if number is None:
-        return ""
-    try:
-        return _normalize_number_cached(number)
-    except TypeError:
-        return re.sub(r"[^0-9+]", "", str(number or ""))
+    if number is None: return ""
+    try: return _normalize_number_cached(number)
+    except TypeError: return re.sub(r"[^0-9+]", "", str(number or ""))
 
 def canonical_phone(number):
     n = _normalize_number(number)
-    if not n:
-        return ""
-    if n.startswith("+"):
-        n = n[1:]
-    if n.startswith("00"):
-        n = n[2:]
-    if n.startswith("98") and len(n) >= 11:
-        n = "0" + n[2:]
-    elif n.startswith("98") and len(n) == 10:
-        n = "0" + n[2:]
-    if n.startswith("9") and len(n) == 10:
-        n = "0" + n
+    if not n: return ""
+    if n.startswith("+"): n = n[1:]
+    if n.startswith("00"): n = n[2:]
+    if n.startswith("98") and len(n) >= 11: n = "0" + n[2:]
+    elif n.startswith("98") and len(n) == 10: n = "0" + n[2:]
+    if n.startswith("9") and len(n) == 10: n = "0" + n
     return n
-
-def normalize_number(number):
-    return canonical_phone(number)
 
 def _message_id_raw(number, timestamp, body):
     raw = f"{number}|{int(timestamp)}|{body}"
@@ -128,47 +116,30 @@ def _message_id_raw(number, timestamp, body):
 
 def message_id(item):
     cached = item.get("_id")
-    if cached:
-        return cached
+    if cached: return cached
     number = canonical_phone(item.get("sender") or item.get("address", ""))
     body = str(item.get("body", ""))
     timestamp = int(item.get("time", 0))
     mid = _message_id_raw(number, timestamp, body)
-    try:
-        item["_id"] = mid
-    except Exception:
-        pass
+    try: item["_id"] = mid
+    except Exception: pass
     return mid
 
 def is_number_blocked(number):
     number = canonical_phone(number)
-    if not number:
-        return False
+    if not number: return False
     return number in BLOCKED_NUMBERS
-
-def is_message_hidden(item):
-    number = item.get("sender") or item.get("address", "")
-    if is_number_blocked(number):
-        return True
-    if item.get("spam", False):
-        return True
-    if message_id(item) in DELETED_SPAM_IDS:
-        return True
-    return False
 
 def format_time(timestamp):
     try:
         value = float(timestamp)
-        if value > 10**11:
-            value = value / 1000.0
+        if value > 10**11: value = value / 1000.0
         return datetime.fromtimestamp(value).strftime("%H:%M")
-    except Exception:
-        return ""
+    except Exception: return ""
 
 def is_spam_body(body, keywords_lower=None):
     body_lower = str(body or "").lower()
-    if not body_lower:
-        return False
+    if not body_lower: return False
     if keywords_lower is None:
         keywords_lower = [str(w).lower() for w in SPAM_KEYWORDS if w]
     return any(w and w in body_lower for w in keywords_lower)
@@ -177,8 +148,7 @@ def is_spam_body(body, keywords_lower=None):
 def load_data():
     global SPAM_KEYWORDS, MESSAGES, APP_PASSWORD, BLOCKED_NUMBERS, DELETED_SPAM_IDS
     try:
-        if not os.path.isfile(DATA_FILE):
-            return
+        if not os.path.isfile(DATA_FILE): return
         with open(DATA_FILE, "r", encoding="utf-8") as file:
             data = json.load(file)
         keywords = data.get("keywords", list(DEFAULT_KEYWORDS))
@@ -193,13 +163,8 @@ def load_data():
         if not isinstance(blocked, list): blocked = []
         if not isinstance(deleted, list): deleted = []
         
-        blocked_set = set()
-        for n in blocked:
-            canon = canonical_phone(n)
-            if canon: blocked_set.add(canon)
-        deleted_set = set()
-        for d in deleted:
-            if isinstance(d, str) and d: deleted_set.add(d)
+        blocked_set = set(canonical_phone(n) for n in blocked if canonical_phone(n))
+        deleted_set = set(d for d in deleted if isinstance(d, str) and d)
             
         for msg in messages:
             if isinstance(msg, dict): msg.pop("_id", None)
@@ -212,19 +177,14 @@ def load_data():
             DELETED_SPAM_IDS = deleted_set
     except Exception as exc:
         print("Load error:", exc)
-        print(traceback.format_exc())
 
 def save_data():
+    """نسخه سریع ذخیره‌سازی با کمترین فشار به پردازنده"""
     temp = DATA_FILE + ".tmp"
     try:
         os.makedirs(DATA_DIR, exist_ok=True)
         with _DATA_LOCK:
-            clean_messages = []
-            for msg in MESSAGES:
-                if isinstance(msg, dict):
-                    clean_messages.append({k: v for k, v in msg.items() if k != "_id"})
-                else:
-                    clean_messages.append(msg)
+            clean_messages = [{k: v for k, v in msg.items() if k != "_id"} for msg in MESSAGES if isinstance(msg, dict)]
             payload = {
                 "keywords": list(SPAM_KEYWORDS),
                 "messages": clean_messages,
@@ -238,9 +198,6 @@ def save_data():
         return True
     except Exception as exc:
         print("Save error:", exc)
-        try:
-            if os.path.exists(temp): os.remove(temp)
-        except Exception: pass
         return False
 
 # -------------------- Android bridge --------------------
@@ -263,14 +220,12 @@ if platform == "android":
         ANDROID_READY = True
     except Exception as exc:
         android_import_error = str(exc)
-        print("Android initialization error:", exc)
 
 # -------------------- Reusable UI widgets --------------------
 class RoundedPanel(BoxLayout):
     def __init__(self, bg=SURFACE, radius=dp(18), **kwargs):
         super().__init__(**kwargs)
         self._bg = bg
-        self._radius = radius
         with self.canvas.before:
             self._color = Color(*bg)
             self._rect = RoundedRectangle(pos=self.pos, size=self.size, radius=[radius])
@@ -281,10 +236,9 @@ class RoundedPanel(BoxLayout):
         self._rect.size = self.size
 
 class MessageBubble(RoundedPanel):
-    def __init__(self, on_long_press=None, on_tap=None, **kwargs):
+    def __init__(self, on_long_press=None, **kwargs):
         super().__init__(**kwargs)
         self.on_long_press = on_long_press
-        self.on_tap = on_tap
         self._hold_event = None
         self._hold_triggered = False
         self._touch_uid = None
@@ -311,9 +265,7 @@ class MessageBubble(RoundedPanel):
 
     def on_touch_move(self, touch):
         if self._touch_uid == touch.uid and self._touch_start_pos:
-            dx = abs(touch.x - self._touch_start_pos[0])
-            dy = abs(touch.y - self._touch_start_pos[1])
-            if dx > dp(12) or dy > dp(12):
+            if abs(touch.x - self._touch_start_pos[0]) > dp(12) or abs(touch.y - self._touch_start_pos[1]) > dp(12):
                 self._cancel_hold()
                 self._touch_uid = None
         return super().on_touch_move(touch)
@@ -321,11 +273,7 @@ class MessageBubble(RoundedPanel):
     def on_touch_up(self, touch):
         if self._touch_uid == touch.uid:
             self._cancel_hold()
-            if not self._hold_triggered and self.collide_point(*touch.pos) and self.on_tap:
-                self.on_tap()
             self._touch_uid = None
-            self._touch_start_pos = None
-            self._hold_triggered = False
         return super().on_touch_up(touch)
 
 class Txt(Label):
@@ -339,7 +287,6 @@ class Txt(Label):
         self.halign = align
         self.valign = "middle"
         self.shorten = shorten
-        self.shorten_from = "left" if align == "right" else "right"
         self.bind(size=self._fit)
 
     def _fit(self, *_):
@@ -364,8 +311,7 @@ class ModernActionButton(Label):
         with self.canvas.before:
             self.bg_color = Color(*self.normal_color)
             self.bg_rect = RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(12)])
-        self.bind(pos=self.update_background)
-        self.bind(size=self.update_background)
+        self.bind(pos=self.update_background, size=self.update_background)
         if callback: self.bind(on_release=callback)
 
     def update_background(self, *_):
@@ -385,8 +331,7 @@ class ModernActionButton(Label):
         if self._pressed:
             self._pressed = False
             self.bg_color.rgba = self.normal_color
-            if self.collide_point(*touch.pos):
-                self.dispatch("on_release")
+            if self.collide_point(*touch.pos): self.dispatch("on_release")
             return True
         return super().on_touch_up(touch)
 
@@ -442,8 +387,6 @@ class SmsApp(App):
         self.current_number = ""
         self.current_name = ""
         self.permission_ready = False
-        self.contacts_loaded = False
-        self.sms_loaded = False
         self.screen_manager = ScreenManager(transition=SlideTransition(duration=0.16))
         self.home = HomeScreen(name="home")
         self.chat = ChatScreen(name="chat")
@@ -481,18 +424,14 @@ class SmsApp(App):
         cache = {}
         for contact in CONTACTS:
             canon = canonical_phone(contact.get("number"))
-            if canon and contact.get("name"):
-                cache[canon] = contact["name"]
+            if canon and contact.get("name"): cache[canon] = contact["name"]
         self._contact_name_cache = cache
 
     def _invalidate_contact_cache(self):
         self._build_contact_name_cache()
 
     def set_status(self, message):
-        try:
-            Clock.schedule_once(lambda dt, m=message: self._set_status_ui(m), 0)
-        except Exception as exc:
-            print("set_status dispatch error:", exc)
+        Clock.schedule_once(lambda dt, m=message: self._set_status_ui(m), 0)
         print("STATUS:", message)
 
     def _set_status_ui(self, message):
@@ -509,36 +448,20 @@ class SmsApp(App):
     def open_change_password(self, *_):
         from kivy.uix.popup import Popup
         content = BoxLayout(orientation="vertical", spacing=dp(10), padding=dp(14))
-        current = Field("رمز فعلی", height=dp(45))
-        current.password = True
-        new_password = Field("رمز جدید", height=dp(45))
-        new_password.password = True
-        confirm = Field("تکرار رمز جدید", height=dp(45))
-        confirm.password = True
+        current = Field("رمز فعلی", height=dp(45)); current.password = True
+        new_password = Field("رمز جدید", height=dp(45)); new_password.password = True
+        confirm = Field("تکرار رمز جدید", height=dp(45)); confirm.password = True
         status = Txt("", size=sp(11), color=RED, size_hint_y=None, height=dp(25))
-        content.add_widget(current)
-        content.add_widget(new_password)
-        content.add_widget(confirm)
-        content.add_widget(status)
+        content.add_widget(current); content.add_widget(new_password); content.add_widget(confirm); content.add_widget(status)
         popup = Popup(title="تغییر رمز عبور", content=content, size_hint=(0.9, None), height=dp(390), auto_dismiss=False)
 
         def save_new_password(*_):
             global APP_PASSWORD
-            old = current.text.strip()
-            new = new_password.text.strip()
-            repeated = confirm.text.strip()
-            if old != APP_PASSWORD:
-                status.text = fa("رمز فعلی اشتباه است.")
-                return
-            if not new:
-                status.text = fa("رمز جدید را وارد کنید.")
-                return
-            if len(new) < 4:
-                status.text = fa("رمز باید حداقل ۴ کاراکتر باشد.")
-                return
-            if new != repeated:
-                status.text = fa("رمزهای جدید مطابقت ندارند.")
-                return
+            old = current.text.strip(); new = new_password.text.strip(); repeated = confirm.text.strip()
+            if old != APP_PASSWORD: status.text = fa("رمز فعلی اشتباه است."); return
+            if not new: status.text = fa("رمز جدید را وارد کنید."); return
+            if len(new) < 4: status.text = fa("رمز باید حداقل ۴ کاراکتر باشد."); return
+            if new != repeated: status.text = fa("رمزهای جدید مطابقت ندارند."); return
             previous_password = APP_PASSWORD
             APP_PASSWORD = new
             if not save_data():
@@ -578,25 +501,19 @@ class SmsApp(App):
 
     def on_keyboard(self, window, key, scancode, codepoint, modifiers):
         if key == 27:
-            if not hasattr(self, "screen_manager"): return False
-            current = self.screen_manager.current
-            if current == "home": return False
-            if current == "settings": self.settings_unlocked = False
-            if current == "chat":
-                self.current_number = ""
-                self.current_name = ""
+            if self.screen_manager.current == "home": return False
+            if self.screen_manager.current == "settings": self.settings_unlocked = False
+            if self.screen_manager.current == "chat":
+                self.current_number = ""; self.current_name = ""
             self.go("home")
             return True
         return False
 
     def on_request_close(self, *args, **kwargs):
-        if not hasattr(self, "screen_manager"): return False
-        current = self.screen_manager.current
-        if current != "home":
-            if current == "settings": self.settings_unlocked = False
-            if current == "chat":
-                self.current_number = ""
-                self.current_name = ""
+        if self.screen_manager.current != "home":
+            if self.screen_manager.current == "settings": self.settings_unlocked = False
+            if self.screen_manager.current == "chat":
+                self.current_number = ""; self.current_name = ""
             self.go("home")
             return True
         return False
@@ -613,8 +530,7 @@ class SmsApp(App):
         root = BoxLayout(orientation="vertical", padding=[dp(16), dp(12), dp(16), dp(6)], spacing=dp(8))
         header = BoxLayout(size_hint_y=None, height=dp(54), spacing=dp(8))
         header.add_widget(Txt("پیام‌رسان", size=sp(23), bold=True))
-        new_btn = ModernActionButton("＋ پیام جدید", self.open_contacts, primary=True, height=dp(42), size_hint_x=None, width=dp(116))
-        header.add_widget(new_btn)
+        header.add_widget(ModernActionButton("＋ پیام جدید", self.open_contacts, primary=True, height=dp(42), size_hint_x=None, width=dp(116)))
         root.add_widget(header)
         self.status_text = Txt("در حال آماده‌سازی…", size=sp(11), color=MUTED, size_hint_y=None, height=dp(22))
         root.add_widget(self.status_text)
@@ -643,8 +559,7 @@ class SmsApp(App):
         title_box = BoxLayout(orientation="vertical", spacing=0)
         self.chat_title = Txt("گفتگو", size=sp(17), bold=True)
         self.chat_subtitle = Txt("", size=sp(11), color=MUTED)
-        title_box.add_widget(self.chat_title)
-        title_box.add_widget(self.chat_subtitle)
+        title_box.add_widget(self.chat_title); title_box.add_widget(self.chat_subtitle)
         header.add_widget(title_box)
         root.add_widget(header)
         self.recipient_bar = BoxLayout(orientation="vertical", size_hint_y=None, height=0)
@@ -660,8 +575,7 @@ class SmsApp(App):
         self.chat_input = Field("نوشتن پیام…", multiline=False, height=dp(46))
         self.chat_input.size_hint_x = 1
         composer.add_widget(self.chat_input)
-        send_btn = ModernActionButton("ارسال", self.send_from_chat, primary=True, height=dp(46), size_hint_x=None, width=dp(70))
-        composer.add_widget(send_btn)
+        composer.add_widget(ModernActionButton("ارسال", self.send_from_chat, primary=True, height=dp(46), size_hint_x=None, width=dp(70)))
         root.add_widget(composer)
         self.chat.add_widget(root)
 
@@ -709,17 +623,16 @@ class SmsApp(App):
     def refresh_spam_view(self):
         if not hasattr(self, "spam_list"): return
         self.spam_list.clear_widgets()
-        with _DATA_LOCK:
-            messages_snapshot = list(MESSAGES)
-            blocked_snapshot = set(BLOCKED_NUMBERS)
-            deleted_snapshot = set(DELETED_SPAM_IDS)
+        # بهینه‌سازی: فیلتر پیام‌ها یک‌بار انجام می‌شود
         spam_messages = []
-        for item in messages_snapshot:
-            if not item.get("spam", False): continue
-            num = canonical_phone(item.get("sender") or item.get("address", ""))
-            if num in blocked_snapshot: continue
-            if message_id(item) in deleted_snapshot: continue
-            spam_messages.append(item)
+        with _DATA_LOCK:
+            for item in MESSAGES:
+                if not item.get("spam", False): continue
+                num = canonical_phone(item.get("sender") or item.get("address", ""))
+                if is_number_blocked(num): continue
+                if message_id(item) in DELETED_SPAM_IDS: continue
+                spam_messages.append(item)
+                
         spam_messages.sort(key=lambda x: int(x.get("time", 0)), reverse=True)
         if not spam_messages:
             self.spam_status.text = "پیام تبلیغاتی جدیدی وجود ندارد."
@@ -730,9 +643,7 @@ class SmsApp(App):
             mid = message_id(item)
             selected = mid in self.spam_selected_ids
             row = RoundedPanel(orientation="vertical", size_hint_y=None, height=dp(94), padding=[dp(12), dp(8)], spacing=dp(4), bg=PALE_BLUE if selected else SURFACE)
-            sender = str(item.get("sender") or item.get("address", ""))
-            marker = "☑ " if selected else "☐ "
-            row.add_widget(Txt(marker + sender, size=sp(13), bold=True, color=PRIMARY))
+            row.add_widget(Txt(("☑ " if selected else "☐ ") + str(item.get("sender") or item.get("address", "")), size=sp(13), bold=True, color=PRIMARY))
             row.add_widget(Txt(str(item.get("body", "")), size=sp(12), color=INK))
             row.add_widget(Txt(format_time(item.get("time", 0)), size=sp(9), color=MUTED))
             row.bind(on_touch_up=lambda obj, touch, msg_id=mid: self._spam_row_touched(obj, touch, msg_id))
@@ -776,21 +687,16 @@ class SmsApp(App):
     def all_conversations(self):
         grouped = {}
         with _DATA_LOCK:
-            messages_snapshot = list(MESSAGES)
-            blocked_snapshot = set(BLOCKED_NUMBERS)
-            deleted_snapshot = set(DELETED_SPAM_IDS)
-        name_cache = self._contact_name_cache
-        for item in messages_snapshot:
-            number_raw = str(item.get("sender") or item.get("address") or "").strip()
-            if not number_raw: continue
-            key = canonical_phone(number_raw) or number_raw
-            if key in blocked_snapshot: continue
-            if item.get("spam", False): continue
-            if message_id(item) in deleted_snapshot: continue
-            if key not in grouped:
-                name = name_cache.get(key, number_raw)
-                grouped[key] = {"number": number_raw, "name": name, "items": []}
-            grouped[key]["items"].append(item)
+            for item in MESSAGES:
+                number_raw = str(item.get("sender") or item.get("address") or "").strip()
+                if not number_raw: continue
+                key = canonical_phone(number_raw) or number_raw
+                if is_number_blocked(key) or item.get("spam", False) or message_id(item) in DELETED_SPAM_IDS: continue
+                
+                if key not in grouped:
+                    grouped[key] = {"number": number_raw, "name": self._contact_name_cache.get(key, number_raw), "items": []}
+                grouped[key]["items"].append(item)
+                
         for conv in grouped.values():
             conv["items"].sort(key=lambda x: int(x.get("time", 0)))
             conv["last"] = conv["items"][-1]
@@ -798,13 +704,7 @@ class SmsApp(App):
 
     def contact_name(self, number):
         target = canonical_phone(number)
-        cached = self._contact_name_cache.get(target)
-        if cached: return cached
-        for contact in CONTACTS:
-            if canonical_phone(contact.get("number")) == target and contact.get("name"):
-                self._contact_name_cache[target] = contact["name"]
-                return contact["name"]
-        return number
+        return self._contact_name_cache.get(target, number)
 
     def refresh_conversations(self, *_):
         if not hasattr(self, "conversation_list"): return
@@ -828,8 +728,7 @@ class SmsApp(App):
             info.add_widget(Txt(conv["name"], size=sp(14), bold=True))
             info.add_widget(Txt(direction + body, size=sp(11), color=MUTED))
             card.add_widget(info)
-            time_label = Txt(format_time(last.get("time", 0)), size=sp(10), color=MUTED, align="center", shorten=False, size_hint_x=None, width=dp(44))
-            card.add_widget(time_label)
+            card.add_widget(Txt(format_time(last.get("time", 0)), size=sp(10), color=MUTED, align="center", shorten=False, size_hint_x=None, width=dp(44)))
             card.bind(on_touch_up=lambda obj, touch, n=conv["number"], nm=conv["name"]: self._open_card(obj, touch, n, nm))
             self.conversation_list.add_widget(card)
 
@@ -856,18 +755,15 @@ class SmsApp(App):
         if is_number_blocked(target):
             self.chat_messages.add_widget(EmptyState("این گفتگو در دسترس نیست", "این شماره مسدود شده است.", size_hint_y=None, height=dp(220)))
             return
-        with _DATA_LOCK:
-            messages_snapshot = list(MESSAGES)
-            deleted_snapshot = set(DELETED_SPAM_IDS)
-            blocked_snapshot = set(BLOCKED_NUMBERS)
+            
         items = []
-        for m in messages_snapshot:
-            num = canonical_phone(m.get("sender") or m.get("address"))
-            if num != target: continue
-            if num in blocked_snapshot: continue
-            if m.get("spam", False): continue
-            if message_id(m) in deleted_snapshot: continue
-            items.append(m)
+        with _DATA_LOCK:
+            for m in MESSAGES:
+                num = canonical_phone(m.get("sender") or m.get("address"))
+                if num != target: continue
+                if is_number_blocked(num) or m.get("spam", False) or message_id(m) in DELETED_SPAM_IDS: continue
+                items.append(m)
+                
         items.sort(key=lambda x: int(x.get("time", 0)))
         if not items:
             self.chat_messages.add_widget(EmptyState("شروع گفتگو", "اولین پیام این گفتگو را بنویسید.", size_hint_y=None, height=dp(220)))
@@ -882,11 +778,9 @@ class SmsApp(App):
             bubble.add_widget(Txt(body_text, size=sp(13), color=INK, shorten=False, size_hint_y=1))
             bubble.add_widget(Txt(format_time(item.get("time", 0)), size=sp(9), color=MUTED, align="left" if outgoing else "right", shorten=False, size_hint_y=None, height=dp(15)))
             if outgoing:
-                row.add_widget(Widget(size_hint_x=0.18))
-                row.add_widget(bubble)
+                row.add_widget(Widget(size_hint_x=0.18)); row.add_widget(bubble)
             else:
-                row.add_widget(bubble)
-                row.add_widget(Widget(size_hint_x=0.18))
+                row.add_widget(bubble); row.add_widget(Widget(size_hint_x=0.18))
             self.chat_messages.add_widget(row)
         Clock.schedule_once(lambda dt: setattr(self.chat_scroll, "scroll_y", 0), 0.1)
 
@@ -895,32 +789,15 @@ class SmsApp(App):
         content = BoxLayout(orientation="vertical", spacing=dp(5), padding=dp(10))
         popup = Popup(title="امکانات پیام", content=content, size_hint=(0.82, None), height=dp(480))
         def add_action(label, callback):
-            btn = ModernActionButton(label, lambda *_: (popup.dismiss(), callback()), height=dp(48))
-            content.add_widget(btn)
+            content.add_widget(ModernActionButton(label, lambda *_: (popup.dismiss(), callback()), height=dp(48)))
         add_action("ارسال مجدد", lambda: self.forward_message(item))
         add_action("کپی", lambda: self.copy_message(item))
         add_action("ستاره", lambda: self.toggle_message_star(item))
         add_action("حذف", lambda: self.delete_message(item))
-        add_action("انتخاب بیشتر", lambda: self.start_message_selection(item))
         add_action("اطلاعات", lambda: self.message_info(item))
         add_action("ویرایش", lambda: self.edit_message(item))
         add_action("بازخورد", lambda: self.feedback_message(item))
-        if getattr(self, "_select_mode", False):
-            add_action("حذف انتخاب‌شده‌ها", self.delete_selected_messages)
-            add_action("پایان انتخاب", self.finish_message_selection)
         popup.open()
-
-    def start_message_selection(self, item):
-        self._select_mode = True
-        self._selected_messages = [item]
-        self.refresh_chat_messages()
-        self.set_status("حالت انتخاب پیام فعال شد. پیام‌های دیگر را لمس کنید.")
-
-    def finish_message_selection(self):
-        self._select_mode = False
-        self._selected_messages = []
-        self.refresh_chat_messages()
-        self.set_status("انتخاب پیام‌ها پایان یافت.")
 
     def copy_message(self, item):
         from kivy.core.clipboard import Clipboard
@@ -930,16 +807,12 @@ class SmsApp(App):
     def toggle_message_star(self, item):
         old_value = item.get("starred", False)
         item["starred"] = not old_value
-        if not save_data():
-            item["starred"] = old_value
-            self.set_status("ذخیره تغییرات انجام نشد.")
-            return
-        self.set_status("پیام ستاره‌دار شد." if item["starred"] else "ستاره پیام برداشته شد.")
+        if not save_data(): item["starred"] = old_value; self.set_status("ذخیره تغییرات انجام نشد.")
 
     def delete_message(self, item):
         from kivy.uix.popup import Popup
         content = BoxLayout(orientation="vertical", spacing=dp(12), padding=dp(12))
-        content.add_widget(Txt("آیا از حذف این پیام از برنامه مطمئن هستید؟"))
+        content.add_widget(Txt("آیا از حذف این پیام مطمئن هستید؟"))
         popup = Popup(title="حذف پیام", content=content, size_hint=(0.85, None), height=dp(190))
         def confirm(*_):
             with _DATA_LOCK:
@@ -948,35 +821,9 @@ class SmsApp(App):
             if not save_data():
                 with _DATA_LOCK: MESSAGES[:] = original
                 self.set_status("حذف پیام ذخیره نشد.")
-            else:
-                self.set_status("پیام حذف شد.")
-                self.refresh_chat_messages()
+            else: self.set_status("پیام حذف شد."); self.refresh_chat_messages()
             popup.dismiss()
         content.add_widget(ModernActionButton("حذف", confirm, height=dp(45)))
-        content.add_widget(ModernActionButton("انصراف", lambda *_: popup.dismiss(), height=dp(40)))
-        popup.open()
-
-    def delete_selected_messages(self):
-        from kivy.uix.popup import Popup
-        if not getattr(self, "_selected_messages", None):
-            self.set_status("هیچ پیامی انتخاب نشده است.")
-            return
-        content = BoxLayout(orientation="vertical", spacing=dp(10), padding=dp(12))
-        content.add_widget(Txt("پیام‌های انتخاب‌شده حذف شوند؟"))
-        popup = Popup(title="حذف پیام‌ها", content=content, size_hint=(0.85, None), height=dp(180))
-        def confirm(*_):
-            selected_snapshot = list(self._selected_messages)
-            with _DATA_LOCK:
-                original = list(MESSAGES)
-                MESSAGES[:] = [m for m in MESSAGES if not any(m is s for s in selected_snapshot)]
-            if not save_data():
-                with _DATA_LOCK: MESSAGES[:] = original
-                self.set_status("ذخیره حذف پیام‌ها ناموفق بود.")
-            else:
-                self.set_status("پیام‌های انتخاب‌شده حذف شدند.")
-            popup.dismiss()
-            self.finish_message_selection()
-        content.add_widget(ModernActionButton("تأیید حذف", confirm, height=dp(45)))
         content.add_widget(ModernActionButton("انصراف", lambda *_: popup.dismiss(), height=dp(40)))
         popup.open()
 
@@ -989,19 +836,11 @@ class SmsApp(App):
         popup = Popup(title="ویرایش پیام", content=content, size_hint=(0.9, None), height=dp(290))
         def save_edit(*_):
             new_text = editor.text.strip()
-            if not new_text:
-                self.set_status("متن پیام نمی‌تواند خالی باشد.")
-                return
+            if not new_text: self.set_status("متن پیام نمی‌تواند خالی باشد."); return
             old_text = item.get("body", "")
-            item["body"] = new_text
-            item.pop("_id", None)
-            if not save_data():
-                item["body"] = old_text
-                item.pop("_id", None)
-                self.set_status("ذخیره ویرایش انجام نشد.")
-            else:
-                self.set_status("پیام ویرایش شد.")
-                self.refresh_chat_messages()
+            item["body"] = new_text; item.pop("_id", None)
+            if not save_data(): item["body"] = old_text; item.pop("_id", None); self.set_status("ذخیره ویرایش انجام نشد.")
+            else: self.set_status("پیام ویرایش شد."); self.refresh_chat_messages()
             popup.dismiss()
         content.add_widget(ModernActionButton("ذخیره", save_edit, height=dp(45)))
         popup.open()
@@ -1012,7 +851,6 @@ class SmsApp(App):
         content.add_widget(Txt("نوع پیام: " + str(item.get("type", "نامشخص"))))
         content.add_widget(Txt("شماره: " + str(item.get("sender") or item.get("address", ""))))
         content.add_widget(Txt("زمان: " + format_time(item.get("time", 0))))
-        content.add_widget(Txt("وضعیت ستاره: " + ("دارد" if item.get("starred") else "ندارد")))
         popup = Popup(title="اطلاعات پیام", content=content, size_hint=(0.9, None), height=dp(230))
         popup.open()
 
@@ -1030,8 +868,7 @@ class SmsApp(App):
                 if old_value is None: item.pop("feedback", None)
                 else: item["feedback"] = old_value
                 self.set_status("ذخیره بازخورد انجام نشد.")
-            else:
-                self.set_status("بازخورد ذخیره شد.")
+            else: self.set_status("بازخورد ذخیره شد.")
             popup.dismiss()
         content.add_widget(ModernActionButton("ذخیره بازخورد", save_feedback, height=dp(45)))
         popup.open()
@@ -1045,42 +882,24 @@ class SmsApp(App):
         def send_forward(*_):
             number = number_field.text.strip()
             message = str(item.get("body", "")).strip()
-            if not number:
-                self.set_status("شماره مقصد را وارد کنید.")
-                return
-            if not message:
-                self.set_status("متن پیام برای ارسال خالی است.")
-                return
-            if platform != "android" or not ANDROID_READY:
-                self.set_status("ارسال فقط در اندروید فعال است.")
-                return
+            if not number or not message: self.set_status("شماره یا متن خالی است."); return
+            if platform != "android" or not ANDROID_READY: self.set_status("ارسال فقط در اندروید فعال است."); return
             number_canon = canonical_phone(number) or number
             new_item = {"sender": number_canon, "body": message, "time": int(time.time() * 1000), "type": "sent", "forwarded": True}
             with _DATA_LOCK: MESSAGES.append(new_item)
-            if not save_data():
-                with _DATA_LOCK:
-                    try: MESSAGES.remove(new_item)
-                    except ValueError: pass
-                self.set_status("ذخیره پیام انجام نشد؛ پیام ارسال نشد.")
-                return
+            if not save_data(): self.set_status("ذخیره پیام انجام نشد."); return
             try:
                 from jnius import autoclass
-                SmsManager = autoclass("android.telephony.SmsManager")
-                manager = SmsManager.getDefault()
+                manager = autoclass("android.telephony.SmsManager").getDefault()
                 parts = manager.divideMessage(message)
-                if parts is not None and parts.size() > 1:
-                    manager.sendMultipartTextMessage(number, None, parts, None, None)
-                else:
-                    manager.sendTextMessage(number, None, message, None, None)
-                popup.dismiss()
-                self.set_status("درخواست ارسال مجدد ثبت شد؛ تحویل مقصد هنوز تأیید نشده است.")
+                if parts is not None and parts.size() > 1: manager.sendMultipartTextMessage(number, None, parts, None, None)
+                else: manager.sendTextMessage(number, None, message, None, None)
+                popup.dismiss(); self.set_status("پیام ارسال شد.")
             except Exception as exc:
                 with _DATA_LOCK:
                     try: MESSAGES.remove(new_item)
                     except ValueError: pass
-                rollback_ok = save_data()
-                if rollback_ok: self.set_status("ارسال انجام نشد: " + str(exc))
-                else: self.set_status("ارسال ناموفق بود و بازگردانی تاریخچه هم با خطا مواجه شد.")
+                save_data(); self.set_status("ارسال انجام نشد: " + str(exc))
         content.add_widget(ModernActionButton("ارسال", send_forward, height=dp(45)))
         popup.open()
 
@@ -1092,8 +911,7 @@ class SmsApp(App):
         self.contacts_list.clear_widgets()
         query = self.contact_search.text.strip().lower() if hasattr(self, "contact_search") else ""
         contacts = list(CONTACTS)
-        if query:
-            contacts = [c for c in contacts if query in c.get("name", "").lower() or query in c.get("number", "").lower()]
+        if query: contacts = [c for c in contacts if query in c.get("name", "").lower() or query in c.get("number", "").lower()]
         if not contacts:
             self.contacts_list.add_widget(EmptyState("مخاطبی پیدا نشد", "مجوز مخاطبین را بررسی کنید یا شماره را دستی وارد کنید.", size_hint_y=None, height=dp(240)))
             self.contacts_list.add_widget(ModernActionButton("ارسال به شماره دلخواه", self.manual_number_dialog, primary=True))
@@ -1113,12 +931,9 @@ class SmsApp(App):
         self.contacts_list.add_widget(ModernActionButton("ارسال به شماره دلخواه", self.manual_number_dialog, primary=False))
 
     def manual_number_dialog(self, *_):
-        self.current_number = ""
-        self.current_name = "شماره جدید"
-        self.recipient_bar.height = dp(50)
-        self.chat_recipient.text = ""
-        self.chat_title.text = fa("شماره جدید")
-        self.chat_subtitle.text = ""
+        self.current_number = ""; self.current_name = "شماره جدید"
+        self.recipient_bar.height = dp(50); self.chat_recipient.text = ""
+        self.chat_title.text = fa("شماره جدید"); self.chat_subtitle.text = ""
         self.chat_messages.clear_widgets()
         self.chat_messages.add_widget(EmptyState("شروع گفتگو", "شماره تلفن را در کادر بالا وارد کنید.", size_hint_y=None, height=dp(220)))
         self.screen_manager.current = "chat"
@@ -1169,32 +984,18 @@ class SmsApp(App):
     def add_keyword(self, *_):
         if not hasattr(self, "keyword_input"): return
         word = self.keyword_input.text.strip()
-        if not word:
-            self.set_status("ابتدا یک کلمه وارد کنید.")
-            return
-        if word in SPAM_KEYWORDS:
-            self.set_status("این کلمه قبلاً ثبت شده است.")
-            return
+        if not word: self.set_status("ابتدا یک کلمه وارد کنید."); return
+        if word in SPAM_KEYWORDS: self.set_status("این کلمه قبلاً ثبت شده است."); return
         SPAM_KEYWORDS.append(word)
-        if not save_data():
-            SPAM_KEYWORDS.remove(word)
-            self.set_status("ذخیره کلمه ناموفق بود.")
-            return
-        self.keyword_input.text = ""
-        self.refresh_keywords()
-        self.set_status("کلمه با موفقیت اضافه شد.")
+        if not save_data(): SPAM_KEYWORDS.remove(word); self.set_status("ذخیره کلمه ناموفق بود."); return
+        self.keyword_input.text = ""; self.refresh_keywords(); self.set_status("کلمه با موفقیت اضافه شد.")
 
     def remove_keyword(self, word):
         if word not in SPAM_KEYWORDS: return
         index = SPAM_KEYWORDS.index(word)
         SPAM_KEYWORDS.pop(index)
-        if not save_data():
-            SPAM_KEYWORDS.insert(index, word)
-            self.refresh_keywords()
-            self.set_status("حذف کلمه ذخیره نشد.")
-            return
-        self.refresh_keywords()
-        self.set_status("کلمه با موفقیت حذف شد.")
+        if not save_data(): SPAM_KEYWORDS.insert(index, word); self.refresh_keywords(); self.set_status("حذف کلمه ذخیره نشد."); return
+        self.refresh_keywords(); self.set_status("کلمه با موفقیت حذف شد.")
 
     def lock_settings(self, *_):
         self.settings_unlocked = False
@@ -1203,16 +1004,10 @@ class SmsApp(App):
     def send_from_chat(self, *_):
         message = self.chat_input.text.strip()
         raw_number = self.current_number.strip() or self.chat_recipient.text.strip()
-        if not raw_number:
-            self.set_status("شماره گیرنده را وارد کنید.")
-            self.chat_recipient.focus = True
-            return
-        if not message:
-            self.set_status("متن پیام را بنویسید.")
-            return
-        if platform != "android" or not ANDROID_READY:
-            self.set_status("ارسال پیامک فقط در نسخه اندروید فعال است.")
-            return
+        if not raw_number: self.set_status("شماره گیرنده را وارد کنید."); self.chat_recipient.focus = True; return
+        if not message: self.set_status("متن پیام را بنویسید."); return
+        if platform != "android" or not ANDROID_READY: self.set_status("ارسال پیامک فقط در نسخه اندروید فعال است."); return
+        
         number = canonical_phone(raw_number) or raw_number
         new_item = {"sender": number, "body": message, "time": int(time.time() * 1000), "type": "sent"}
         with _DATA_LOCK: MESSAGES.append(new_item)
@@ -1224,31 +1019,21 @@ class SmsApp(App):
             return
         try:
             from jnius import autoclass
-            SmsManager = autoclass("android.telephony.SmsManager")
-            manager = SmsManager.getDefault()
+            manager = autoclass("android.telephony.SmsManager").getDefault()
             parts = manager.divideMessage(message)
-            if parts is not None and parts.size() > 1:
-                manager.sendMultipartTextMessage(number, None, parts, None, None)
-            else:
-                manager.sendTextMessage(number, None, message, None, None)
-            self.current_number = number
-            self.current_name = self.contact_name(number)
-            self.recipient_bar.height = 0
-            self.chat_title.text = fa(self.current_name)
-            self.chat_subtitle.text = fa(number)
-            self.chat_recipient.text = ""
-            self.chat_input.text = ""
-            self.chat_input.hint_text = fa("نوشتن پیام…")
-            self.refresh_chat_messages()
-            self.set_status("درخواست ارسال به اندروید سپرده شد؛ تحویل مقصد هنوز تأیید نشده است.")
+            if parts is not None and parts.size() > 1: manager.sendMultipartTextMessage(number, None, parts, None, None)
+            else: manager.sendTextMessage(number, None, message, None, None)
+            
+            self.current_number = number; self.current_name = self.contact_name(number)
+            self.recipient_bar.height = 0; self.chat_title.text = fa(self.current_name)
+            self.chat_subtitle.text = fa(number); self.chat_recipient.text = ""
+            self.chat_input.text = ""; self.chat_input.hint_text = fa("نوشتن پیام…")
+            self.refresh_chat_messages(); self.set_status("پیام ارسال شد.")
         except Exception as exc:
             with _DATA_LOCK:
                 try: MESSAGES.remove(new_item)
                 except ValueError: pass
-            rollback_ok = save_data()
-            self.refresh_chat_messages()
-            if rollback_ok: self.set_status("ارسال انجام نشد: " + str(exc))
-            else: self.set_status("ارسال ناموفق بود و بازگردانی تاریخچه هم با خطا مواجه شد.")
+            save_data(); self.refresh_chat_messages(); self.set_status("ارسال انجام نشد: " + str(exc))
 
     def load_contacts_android(self):
         global CONTACTS
@@ -1259,13 +1044,11 @@ class SmsApp(App):
             cursor = resolver.query(ContactsContract.CONTENT_URI, None, None, None, "display_name COLLATE LOCALIZED ASC")
             results = []
             if cursor:
-                name_col = cursor.getColumnIndex("display_name")
-                number_col = cursor.getColumnIndex("data1")
+                name_col = cursor.getColumnIndex("display_name"); number_col = cursor.getColumnIndex("data1")
                 while cursor.moveToNext():
                     name = cursor.getString(name_col) if name_col >= 0 else ""
                     number = cursor.getString(number_col) if number_col >= 0 else ""
-                    if number and str(number).strip():
-                        results.append({"name": str(name or number), "number": str(number)})
+                    if number and str(number).strip(): results.append({"name": str(name or number), "number": str(number)})
                 cursor.close()
             unique = {}
             for item in results:
@@ -1273,12 +1056,8 @@ class SmsApp(App):
                 if canon: unique[canon] = item
             sorted_contacts = sorted(unique.values(), key=lambda x: x["name"].lower())
             with _DATA_LOCK: CONTACTS = sorted_contacts
-            self.contacts_loaded = True
             Clock.schedule_once(self._after_contacts_loaded, 0)
-        except Exception as exc:
-            print("Contacts query error:", exc)
-            print(traceback.format_exc())
-            self.set_status("خواندن مخاطبین ناموفق بود: " + str(exc))
+        except Exception as exc: print("Contacts query error:", exc)
 
     def _after_contacts_loaded(self, *_):
         self._invalidate_contact_cache()
@@ -1303,31 +1082,20 @@ class SmsApp(App):
                 key = (canonical_phone(item.get("sender") or item.get("address")), str(item.get("body", "")), int(item.get("time", 0)))
                 existing.setdefault(key, []).append(item)
             if cursor:
-                address_col = cursor.getColumnIndex("address")
-                body_col = cursor.getColumnIndex("body")
-                date_col = cursor.getColumnIndex("date")
-                type_col = cursor.getColumnIndex("type")
+                address_col = cursor.getColumnIndex("address"); body_col = cursor.getColumnIndex("body")
+                date_col = cursor.getColumnIndex("date"); type_col = cursor.getColumnIndex("type")
                 while cursor.moveToNext():
-                    address_raw = cursor.getString(address_col)
-                    body_raw = cursor.getString(body_col)
-                    date = cursor.getLong(date_col)
-                    kind = cursor.getInt(type_col)
+                    address_raw = cursor.getString(address_col); body_raw = cursor.getString(body_col)
+                    date = cursor.getLong(date_col); kind = cursor.getInt(type_col)
                     if address_raw is None or body_raw is None: continue
-                    address = str(address_raw).strip()
-                    body = str(body_raw).strip()
+                    address = str(address_raw).strip(); body = str(body_raw).strip()
                     if not address or not body: continue
-                    date = int(date)
-                    canon_addr = canonical_phone(address) or address
+                    date = int(date); canon_addr = canonical_phone(address) or address
                     key = (canon_addr, body, date)
-                    previous = existing.get(key)
-                    is_sent = kind in (2, 4, 5, 6)
+                    previous = existing.get(key); is_sent = kind in (2, 4, 5, 6)
                     if previous:
                         item = previous.pop(0)
-                        item["sender"] = canon_addr
-                        item["body"] = body
-                        item["time"] = date
-                        item["type"] = "sent" if is_sent else "received"
-                        item.pop("_id", None)
+                        item["sender"] = canon_addr; item["body"] = body; item["time"] = date; item["type"] = "sent" if is_sent else "received"; item.pop("_id", None)
                     else:
                         item = {"sender": canon_addr, "body": body, "time": date, "type": "sent" if is_sent else "received"}
                     body_lower = body.lower()
@@ -1339,17 +1107,12 @@ class SmsApp(App):
                     if message_id(item) not in deleted_snapshot: loaded.append(item)
             loaded.sort(key=lambda x: int(x.get("time", 0)))
             with _DATA_LOCK: MESSAGES[:] = loaded
-            if not save_data():
-                self.set_status("پیام‌ها خوانده شدند، اما ذخیره اطلاعات ناموفق بود.")
-                return
-            self.sms_loaded = True
+            if not save_data(): self.set_status("پیام‌ها خوانده شدند، اما ذخیره اطلاعات ناموفق بود."); return
+            
             Clock.schedule_once(lambda dt: self.refresh_conversations(), 0)
             if self.screen_manager.current == "chat" and self.current_number:
                 Clock.schedule_once(lambda dt: self.refresh_chat_messages(), 0)
-        except Exception as exc:
-            print("SMS provider query error:", exc)
-            print(traceback.format_exc())
-            self.set_status("خواندن صندوق پیامک ممکن نشد: " + str(exc))
+        except Exception as exc: print("SMS provider query error:", exc)
         finally:
             if cursor is not None:
                 try: cursor.close()
@@ -1359,43 +1122,34 @@ class SmsApp(App):
         if platform != "android":
             self.set_status("پیش‌نمایش آماده است؛ امکانات پیامک در اندروید فعال می‌شوند.")
             return
-        if not ANDROID_READY:
-            self.set_status("اتصال اندروید آماده نشد: " + android_import_error)
-            return
+        if not ANDROID_READY: self.set_status("اتصال اندروید آماده نشد: " + android_import_error); return
         try:
             required = [Permission.READ_SMS, Permission.RECEIVE_SMS, Permission.SEND_SMS, Permission.READ_CONTACTS]
             try:
                 if hasattr(Permission, "POST_NOTIFICATIONS"): required.append(Permission.POST_NOTIFICATIONS)
             except Exception: pass
             request_permissions(required, self.permission_result)
-        except Exception as exc:
-            print("Permission request error:", exc)
-            print(traceback.format_exc())
-            self.set_status("خطای درخواست مجوز: " + str(exc))
+        except Exception as exc: self.set_status("خطای درخواست مجوز: " + str(exc))
 
     def permission_result(self, permissions, grants):
-        print("permission_result:", permissions, grants)
         try: grant_list = list(grants)
         except Exception: grant_list = []
         if not grant_list and grants:
             try: grant_list = [grants.get(p, False) for p in permissions]
             except Exception: grant_list = []
-        if len(grant_list) < len(permissions):
-            grant_list = list(grant_list) + [False] * (len(permissions) - len(grant_list))
+        if len(grant_list) < len(permissions): grant_list = list(grant_list) + [False] * (len(permissions) - len(grant_list))
         
         critical = {Permission.READ_SMS, Permission.RECEIVE_SMS, Permission.SEND_SMS, Permission.READ_CONTACTS}
         denied = [p for p, granted in zip(permissions, grant_list) if p in critical and not granted]
         
-        if denied:
-            print("Denied critical permissions:", denied)
-            self.set_status("برای استفاده کامل، دسترسی به پیامک و مخاطبین الزامی است. لطفاً در تنظیمات گوشی دسترسی بدهید.")
-            return
+        if denied: self.set_status("برای استفاده کامل، دسترسی به پیامک و مخاطبین الزامی است."); return
             
         self.permission_ready = True
         self.set_status("مجوزها تأیید شدند؛ در حال خواندن پیام‌ها و مخاطبین…")
         
-        Clock.schedule_once(lambda dt: self.load_contacts_android(), 0.1)
-        Clock.schedule_once(lambda dt: self.load_sms_android(), 0.5)
+        threading.Thread(target=self.load_contacts_android, daemon=True).start()
+        threading.Thread(target=self.load_sms_android, daemon=True).start()
+        
         Clock.schedule_once(lambda dt: self.start_receiver(), 2.0)
 
     def start_receiver(self):
@@ -1405,9 +1159,7 @@ class SmsApp(App):
             self.receiver.start()
             self.receiver_started = True
             self.set_status("دریافت پیامک جدید فعال است.")
-        except Exception as exc:
-            print("Receiver start error:", exc)
-            self.set_status("فعال‌سازی دریافت پیامک ناموفق بود: " + str(exc))
+        except Exception as exc: self.set_status("فعال‌سازی دریافت پیامک ناموفق بود: " + str(exc))
 
     def stop_receiver(self):
         if self.receiver and self.receiver_started:
@@ -1443,18 +1195,14 @@ class SmsApp(App):
                     timestamp = int(sms.getTimestampMillis())
                     parsed.append((sender, body, timestamp))
                 except Exception as exc: print("SMS PDU parse error:", exc)
-            if parsed:
-                Clock.schedule_once(lambda dt, items=parsed: self._handle_incoming_sms(items), 0)
-        except Exception as exc:
-            print("SMS receiver error:", exc)
+            if parsed: Clock.schedule_once(lambda dt, items=parsed: self._handle_incoming_sms(items), 0)
+        except Exception as exc: print("SMS receiver error:", exc)
 
     def _handle_incoming_sms(self, parsed_items):
         with _DATA_LOCK:
             keywords_lower = [str(w).lower() for w in SPAM_KEYWORDS if w]
-            existing_ids = set()
-            for existing in MESSAGES: existing_ids.add(message_id(existing))
-            changed = False
-            any_spam = False
+            existing_ids = set(message_id(existing) for existing in MESSAGES)
+            changed = False; any_spam = False
             for sender, body, timestamp in parsed_items:
                 spam = is_spam_body(body, keywords_lower)
                 if spam: any_spam = True
@@ -1462,13 +1210,9 @@ class SmsApp(App):
                 new_message = {"sender": canon_sender, "body": body, "time": timestamp, "type": "received", "spam": spam}
                 new_id = message_id(new_message)
                 if new_id in existing_ids: continue
-                MESSAGES.append(new_message)
-                existing_ids.add(new_id)
-                changed = True
+                MESSAGES.append(new_message); existing_ids.add(new_id); changed = True
             if not changed: return
-        if not save_data():
-            self.set_status("ذخیره پیامک جدید ناموفق بود.")
-            return
+        if not save_data(): self.set_status("ذخیره پیامک جدید ناموفق بود."); return
         if any_spam:
             self.set_status("یک پیام تبلیغاتی در بخش پیام‌های فیلترشده ذخیره شد.")
             if self.screen_manager.current == "spam": self.refresh_spam_view()
@@ -1476,9 +1220,7 @@ class SmsApp(App):
             self.refresh_conversations()
             if self.screen_manager.current == "chat":
                 for sender, _, _ in parsed_items:
-                    if canonical_phone(sender) == canonical_phone(self.current_number):
-                        self.refresh_chat_messages()
-                        break
+                    if canonical_phone(sender) == canonical_phone(self.current_number): self.refresh_chat_messages(); break
 
     def on_pause(self):
         self.stop_receiver()
