@@ -52,21 +52,42 @@ jobs:
               CMDLINE_URL="https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip"
               CMDLINE_SHA256="4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583"
 
-              echo "=== 1. Validate project ==="
+              echo "======================================"
+              echo "1. VALIDATE PROJECT"
+              echo "======================================"
 
-              test -f "$SPEC" || exit 1
-              test -f "main.py" || exit 1
+              test -f "$SPEC" || {
+                echo "ERROR: buildozer.spec not found"
+                exit 1
+              }
 
-              echo "=== 2. Install system tools ==="
+              test -f main.py || {
+                echo "ERROR: main.py not found"
+                exit 1
+              }
+
+              echo "Project files found."
+
+              echo "======================================"
+              echo "2. INSTALL SYSTEM TOOLS"
+              echo "======================================"
 
               export DEBIAN_FRONTEND=noninteractive
 
               apt-get update
 
               apt-get install -y --no-install-recommends \
-                curl unzip ca-certificates
+                curl \
+                unzip \
+                ca-certificates
 
-              echo "=== 3. Configure p4a ==="
+              command -v curl
+              command -v unzip
+              command -v sha256sum
+
+              echo "======================================"
+              echo "3. CONFIGURE PYTHON-FOR-ANDROID"
+              echo "======================================"
 
               if grep -q "^p4a.branch[[:space:]]*=" "$SPEC"; then
                 sed -i "s/^p4a.branch[[:space:]]*=.*/p4a.branch = develop/" "$SPEC"
@@ -74,7 +95,9 @@ jobs:
                 sed -i "/^\[app\][[:space:]]*$/a p4a.branch = develop" "$SPEC"
               fi
 
-              echo "=== 4. Configure SDK update ==="
+              echo "======================================"
+              echo "4. CONFIGURE BUILD SETTINGS"
+              echo "======================================"
 
               if grep -q "^android.skip_update[[:space:]]*=" "$SPEC"; then
                 sed -i "s/^android.skip_update[[:space:]]*=.*/android.skip_update = True/" "$SPEC"
@@ -82,14 +105,18 @@ jobs:
                 sed -i "/^\[app\][[:space:]]*$/a android.skip_update = True" "$SPEC"
               fi
 
-              echo "=== 5. Prepare SDK ==="
+              echo "======================================"
+              echo "5. PREPARE ANDROID SDK"
+              echo "======================================"
 
               mkdir -p "$SDK/cmdline-tools"
 
               rm -rf "$SDK/cmdline-tools/latest"
               rm -rf /tmp/android-cmdline-extract
 
-              echo "=== 6. Download command-line tools ==="
+              echo "======================================"
+              echo "6. DOWNLOAD COMMAND-LINE TOOLS"
+              echo "======================================"
 
               curl -fL --retry 3 --retry-delay 3 \
                 "$CMDLINE_URL" \
@@ -97,14 +124,19 @@ jobs:
 
               echo "$CMDLINE_SHA256  $CMDLINE_ZIP" | sha256sum -c -
 
-              echo "=== 7. Extract command-line tools ==="
+              echo "======================================"
+              echo "7. EXTRACT COMMAND-LINE TOOLS"
+              echo "======================================"
 
               mkdir -p /tmp/android-cmdline-extract
 
               unzip -q "$CMDLINE_ZIP" \
                 -d /tmp/android-cmdline-extract
 
-              test -f "/tmp/android-cmdline-extract/cmdline-tools/bin/sdkmanager"
+              test -f "/tmp/android-cmdline-extract/cmdline-tools/bin/sdkmanager" || {
+                echo "ERROR: sdkmanager not found in archive"
+                exit 1
+              }
 
               mkdir -p "$SDK/cmdline-tools/latest"
 
@@ -112,7 +144,9 @@ jobs:
                 /tmp/android-cmdline-extract/cmdline-tools/. \
                 "$SDK/cmdline-tools/latest/"
 
-              echo "=== 8. Configure Android environment ==="
+              echo "======================================"
+              echo "8. CONFIGURE ANDROID ENVIRONMENT"
+              echo "======================================"
 
               export ANDROID_HOME="$SDK"
               export ANDROID_SDK_ROOT="$SDK"
@@ -122,41 +156,59 @@ jobs:
 
               SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
 
-              test -x "$SDKMANAGER"
+              test -x "$SDKMANAGER" || {
+                echo "ERROR: sdkmanager is not executable"
+                exit 1
+              }
 
               "$SDKMANAGER" --version
 
-              echo "=== 9. Accept licenses ==="
+              echo "======================================"
+              echo "9. ACCEPT ANDROID LICENSES"
+              echo "======================================"
 
               set +e
-              yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses
+
+              yes | "$SDKMANAGER" \
+                --sdk_root="$SDK" \
+                --licenses
+
               LICENSE_RC=${PIPESTATUS[1]}
+
               set -e
 
               if [ "$LICENSE_RC" -ne 0 ]; then
-                echo "ERROR: License acceptance failed"
+                echo "ERROR: SDK license acceptance failed"
                 exit "$LICENSE_RC"
               fi
 
-              echo "=== 10. Install stable SDK packages ==="
+              echo "======================================"
+              echo "10. INSTALL ANDROID SDK PACKAGES"
+              echo "======================================"
 
               set +e
+
               yes | "$SDKMANAGER" \
                 --channel=0 \
                 --sdk_root="$SDK" \
                 "platform-tools" \
+                "platforms;android-35" \
                 "platforms;android-36" \
+                "build-tools;35.0.0" \
                 "build-tools;36.0.0"
 
               INSTALL_RC=${PIPESTATUS[1]}
+
               set -e
 
               if [ "$INSTALL_RC" -ne 0 ]; then
-                echo "ERROR: SDK package installation failed"
+                echo "ERROR: Android SDK installation failed"
                 exit "$INSTALL_RC"
               fi
 
-              echo "=== 11. Create legacy sdkmanager wrapper ==="
+              echo "======================================"
+              echo "11. CREATE LEGACY SDKMANAGER PATH"
+              echo "======================================"
 
               mkdir -p "$SDK/tools/bin"
 
@@ -167,16 +219,21 @@ jobs:
 
               chmod +x "$SDK/tools/bin/sdkmanager"
 
-              test -x "$SDK/tools/bin/sdkmanager"
+              test -x "$SDK/tools/bin/sdkmanager" || {
+                echo "ERROR: Legacy sdkmanager path missing"
+                exit 1
+              }
 
               "$SDK/tools/bin/sdkmanager" --version
 
-              echo "=== 12. Verify AIDL ==="
+              echo "======================================"
+              echo "12. VERIFY AIDL"
+              echo "======================================"
 
               AIDL="$SDK/build-tools/36.0.0/aidl"
 
               if [ ! -x "$AIDL" ]; then
-                echo "ERROR: AIDL not found"
+                echo "ERROR: AIDL executable not found"
 
                 find "$SDK/build-tools" \
                   -name aidl -type f -print 2>/dev/null || true
@@ -184,28 +241,67 @@ jobs:
                 exit 1
               fi
 
-              "$AIDL" --version
+              mkdir -p /tmp/aidl-test
 
-              echo "=== 13. Verify Android SDK ==="
+              printf "%s\n" \
+                "package test;" \
+                "" \
+                "interface Test {" \
+                "    void ping();" \
+                "}" \
+                > /tmp/aidl-test/Test.aidl
 
-              test -d "$SDK/platforms/android-36"
+              "$AIDL" \
+                -o /tmp/aidl-test/Test.java \
+                /tmp/aidl-test/Test.aidl
+
+              test -f /tmp/aidl-test/Test.java || {
+                echo "ERROR: AIDL test compilation failed"
+                exit 1
+              }
+
+              echo "AIDL compilation test passed."
+
+              echo "======================================"
+              echo "13. VERIFY SDK COMPONENTS"
+              echo "======================================"
+
               test -x "$SDK/platform-tools/adb"
+              test -d "$SDK/platforms/android-35"
+              test -d "$SDK/platforms/android-36"
+              test -d "$SDK/build-tools/35.0.0"
+              test -d "$SDK/build-tools/36.0.0"
 
-              echo "Android SDK verified."
+              echo "Android SDK components verified."
 
-              echo "=== 14. Verify Java ==="
+              echo "======================================"
+              echo "14. VERIFY JAVA"
+              echo "======================================"
 
               java -version
 
-              echo "=== 15. Build APK ==="
+              echo "======================================"
+              echo "15. BUILD APK"
+              echo "======================================"
 
               buildozer android debug
 
-              echo "=== 16. Verify APK ==="
+              echo "======================================"
+              echo "16. CHECK APK OUTPUT"
+              echo "======================================"
+
+              APK_COUNT=$(find bin -maxdepth 1 -type f -name "*.apk" | wc -l)
+
+              if [ "$APK_COUNT" -eq 0 ]; then
+                echo "ERROR: No APK generated"
+                exit 1
+              fi
 
               ls -lh bin/*.apk
 
-              echo "=== BUILD SUCCESS ==="
+              echo "======================================"
+              echo "BUILD SUCCESS"
+              echo "======================================"
             '
 
       - name: Upload APK
