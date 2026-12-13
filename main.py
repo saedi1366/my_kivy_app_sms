@@ -605,7 +605,7 @@ class SmsApp(App):
         self.settings_content = BoxLayout(orientation="vertical", spacing=dp(9))
         root.add_widget(self.settings_content)
         self.settings_screen.add_widget(root)
-        self.refresh_settings_view()
+        self.set_status("رمز صحیح است؛ ورود به تنظیمات انجام شد.")
 
     def build_spam_screen(self):
         root = BoxLayout(orientation="vertical", padding=[dp(16), dp(12), dp(16), dp(10)], spacing=dp(9))
