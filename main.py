@@ -89,6 +89,7 @@ MESSAGES = []
 CONTACTS = []
 BLOCKED_NUMBERS = set()
 DELETED_SPAM_IDS = set()
+EMPTY_CONVERSATIONS = {}  # canonical number -> {number, name}; keeps cleared threads visible
 SMS_SYNC_TIME = 0
 
 _DATA_LOCK = threading.RLock()
@@ -176,7 +177,7 @@ def cleanup_old_spam(now_ms=None):
     return removed
 
 def load_data():
-    global SPAM_KEYWORDS, MESSAGES, APP_PASSWORD, BLOCKED_NUMBERS, DELETED_SPAM_IDS, SMS_SYNC_TIME
+    global SPAM_KEYWORDS, MESSAGES, APP_PASSWORD, BLOCKED_NUMBERS, DELETED_SPAM_IDS, EMPTY_CONVERSATIONS, SMS_SYNC_TIME
     try:
         if not os.path.isfile(DATA_FILE): return
         with open(DATA_FILE, "r", encoding="utf-8") as file:
@@ -187,12 +188,14 @@ def load_data():
         blocked = data.get("blocked_numbers", [])
         deleted = data.get("deleted_spam_ids", [])
         sync_time = data.get("sms_sync_time", 0)
+        empty_conversations = data.get("empty_conversations", {})
         
         if not isinstance(keywords, list): keywords = list(DEFAULT_KEYWORDS)
         if not isinstance(messages, list): messages = []
         if not isinstance(password, str) or not password: password = DEFAULT_PASSWORD
         if not isinstance(blocked, list): blocked = []
         if not isinstance(deleted, list): deleted = []
+        if not isinstance(empty_conversations, dict): empty_conversations = {}
         try: sync_time = max(0, int(sync_time or 0))
         except Exception: sync_time = 0
         
@@ -208,6 +211,7 @@ def load_data():
             APP_PASSWORD = password
             BLOCKED_NUMBERS = blocked_set
             DELETED_SPAM_IDS = deleted_set
+            EMPTY_CONVERSATIONS = {str(k): v for k, v in empty_conversations.items() if isinstance(v, dict)}
             SMS_SYNC_TIME = sync_time
         removed_spam = cleanup_old_spam()
         if removed_spam:
@@ -231,6 +235,7 @@ def save_data():
                         "password": APP_PASSWORD,
                         "blocked_numbers": sorted(BLOCKED_NUMBERS),
                         "deleted_spam_ids": sorted(DELETED_SPAM_IDS),
+                        "empty_conversations": dict(EMPTY_CONVERSATIONS),
                         "sms_sync_time": int(SMS_SYNC_TIME),
                     }
                 with open(temp, "w", encoding="utf-8") as file:
@@ -320,6 +325,79 @@ class MessageBubble(RoundedPanel):
             self._touch_uid = None
             return True
         return super().on_touch_up(touch)
+
+class ConversationCard(RoundedPanel):
+    """Conversation row supporting tap and long-press without blocking scroll gestures."""
+    def __init__(self, on_tap=None, on_long_press=None, **kwargs):
+        super().__init__(**kwargs)
+        self.on_tap = on_tap
+        self.on_long_press = on_long_press
+        self._hold_event = None
+        self._hold_triggered = False
+        self._touch_uid = None
+        self._touch_start_pos = None
+
+    def _cancel_hold(self):
+        if self._hold_event:
+            self._hold_event.cancel()
+            self._hold_event = None
+
+    def _fire_long_press(self, *_):
+        self._hold_event = None
+        self._hold_triggered = True
+        if self.on_long_press:
+            self.on_long_press()
+
+    def on_touch_down(self, touch):
+        if self.collide_point(*touch.pos):
+            self._cancel_hold()
+            self._hold_triggered = False
+            self._touch_uid = touch.uid
+            self._touch_start_pos = touch.pos
+            self._hold_event = Clock.schedule_once(self._fire_long_press, 0.65)
+        return super().on_touch_down(touch)
+
+    def on_touch_move(self, touch):
+        if self._touch_uid == touch.uid and self._touch_start_pos:
+            if abs(touch.x - self._touch_start_pos[0]) > dp(12) or abs(touch.y - self._touch_start_pos[1]) > dp(12):
+                self._cancel_hold()
+                self._touch_uid = None
+        return super().on_touch_move(touch)
+
+    def on_touch_up(self, touch):
+        if self._touch_uid == touch.uid:
+            self._cancel_hold()
+            self._touch_uid = None
+            if self._hold_triggered:
+                self._hold_triggered = False
+                return True
+            if self.collide_point(*touch.pos) and self.on_tap:
+                self.on_tap()
+                return True
+        return super().on_touch_up(touch)
+
+
+class ConversationMenu(ModalView):
+    def __init__(self, number, name, on_action, **kwargs):
+        super().__init__(**kwargs)
+        self.size_hint = (0.88, None)
+        self.height = dp(245)
+        self.background_color = (0, 0, 0, 0.45)
+        panel = RoundedPanel(orientation="vertical", padding=dp(16), spacing=dp(10), bg=SURFACE)
+        panel.add_widget(Txt(name or number, size=sp(17), bold=True, size_hint_y=None, height=dp(34)))
+        panel.add_widget(Txt("عملیات موردنظر را انتخاب کنید.", size=sp(12), color=MUTED, size_hint_y=None, height=dp(26)))
+        panel.add_widget(ModernActionButton("حذف گفتگو", lambda *_: self._choose("delete"), height=dp(46)))
+        panel.add_widget(ModernActionButton("تخلیه پیام‌ها", lambda *_: self._choose("clear"), height=dp(46)))
+        panel.add_widget(ModernActionButton("انصراف", lambda *_: self.dismiss(), height=dp(42)))
+        self.number = number
+        self.name = name
+        self.on_action = on_action
+        self.add_widget(panel)
+
+    def _choose(self, action):
+        self.dismiss()
+        Clock.schedule_once(lambda dt: self.on_action(action, self.number, self.name), 0.1)
+
 
 class Txt(Label):
     def __init__(self, text="", size=sp(14), color=INK, bold=False, align="right", shorten=True, **kwargs):
@@ -818,7 +896,15 @@ class SmsApp(App):
         result = []
         for key, (stamp, number_raw, last_item) in grouped.items():
             name = self._contact_name_cache.get(key, number_raw)
-            result.append({"number": number_raw, "name": name, "last": last_item})
+            result.append({"number": number_raw, "name": name, "last": last_item, "empty": False})
+        with _DATA_LOCK:
+            empty_snapshot = dict(EMPTY_CONVERSATIONS)
+        for key, info in empty_snapshot.items():
+            if key in grouped or key in blocked:
+                continue
+            number_raw = str(info.get("number") or key)
+            name = str(info.get("name") or self._contact_name_cache.get(key, number_raw))
+            result.append({"number": number_raw, "name": name, "last": {"body": "", "time": 0, "type": "received"}, "empty": True})
         result.sort(key=lambda c: int(c["last"].get("time", 0) or 0), reverse=True)
         return result
 
@@ -843,23 +929,57 @@ class SmsApp(App):
             last = conv["last"]
             body = str(last.get("body", ""))
             direction = "شما: " if last.get("type") == "sent" else ""
-            card = RoundedPanel(orientation="horizontal", size_hint_y=None, height=dp(78), padding=[dp(12), dp(8)], spacing=dp(10), bg=SURFACE)
+            preview = "پیام‌ها تخلیه شده‌اند" if conv.get("empty") else (direction + body)
+            card = ConversationCard(
+                on_tap=lambda n=conv["number"], nm=conv["name"]: self.open_chat(n, nm),
+                on_long_press=lambda n=conv["number"], nm=conv["name"]: self.show_conversation_menu(n, nm),
+                orientation="horizontal", size_hint_y=None, height=dp(78),
+                padding=[dp(12), dp(8)], spacing=dp(10), bg=SURFACE
+            )
             avatar = RoundedPanel(orientation="vertical", size_hint_x=None, width=dp(48), bg=PALE_BLUE, radius=dp(24))
             avatar.add_widget(Txt((conv["name"][:1] or "؟"), size=sp(18), bold=True, color=PRIMARY, align="center", shorten=False))
             card.add_widget(avatar)
             info = BoxLayout(orientation="vertical", spacing=dp(3))
             info.add_widget(Txt(conv["name"], size=sp(14), bold=True))
-            info.add_widget(Txt(direction + body, size=sp(11), color=MUTED))
+            info.add_widget(Txt(preview, size=sp(11), color=MUTED))
             card.add_widget(info)
             card.add_widget(Txt(format_time(last.get("time", 0)), size=sp(10), color=MUTED, align="center", shorten=False, size_hint_x=None, width=dp(44)))
-            card.bind(on_touch_up=lambda obj, touch, n=conv["number"], nm=conv["name"]: self._open_card(obj, touch, n, nm))
             return card
         self._render_items_in_batches(self.conversation_list, conversations, make_card, "_conversation_render_event")
 
-    def _open_card(self, widget, touch, number, name):
-        if not widget.collide_point(*touch.pos): return False
-        self.open_chat(number, name)
-        return True
+    def show_conversation_menu(self, number, name):
+        menu = ConversationMenu(number, name, self.handle_conversation_action)
+        menu.open()
+
+    def handle_conversation_action(self, action, number, name):
+        key = canonical_phone(number) or str(number).strip()
+        if not key:
+            self.set_status("شماره گفتگو معتبر نیست.")
+            return
+        if action == "delete":
+            # Delete the entire local thread and do not alter the blocked-number list.
+            with _DATA_LOCK:
+                removed = [m for m in MESSAGES if (canonical_phone(m.get("sender") or m.get("address")) or str(m.get("sender") or m.get("address") or "").strip()) == key]
+                for old_item in removed:
+                    DELETED_SPAM_IDS.add(message_id(old_item))
+                MESSAGES[:] = [m for m in MESSAGES if m not in removed]
+                EMPTY_CONVERSATIONS.pop(key, None)
+            save_data()
+            self.set_status("گفتگو حذف شد؛ شماره از فهرست بلاک تغییر نکرد.")
+        elif action == "clear":
+            # Remove its messages but preserve an empty conversation row.
+            with _DATA_LOCK:
+                removed = [m for m in MESSAGES if (canonical_phone(m.get("sender") or m.get("address")) or str(m.get("sender") or m.get("address") or "").strip()) == key]
+                for old_item in removed:
+                    DELETED_SPAM_IDS.add(message_id(old_item))
+                MESSAGES[:] = [m for m in MESSAGES if m not in removed]
+                EMPTY_CONVERSATIONS[key] = {"number": str(number), "name": str(name or number)}
+            save_data()
+            self.set_status("پیام‌های گفتگو تخلیه شدند؛ خود گفتگو باقی ماند.")
+        self._conversations_dirty = True
+        if canonical_phone(self.current_number) == canonical_phone(number):
+            self.refresh_chat_messages()
+        self.refresh_conversations()
 
     def open_chat(self, number, name=None):
         self.chat_loaded_limit = 100
@@ -1165,7 +1285,9 @@ class SmsApp(App):
         
         number = canonical_phone(raw_number) or raw_number
         new_item = {"sender": number, "body": message, "time": int(time.time() * 1000), "type": "sent"}
-        with _DATA_LOCK: MESSAGES.append(new_item)
+        with _DATA_LOCK:
+            MESSAGES.append(new_item)
+            EMPTY_CONVERSATIONS.pop(canonical_phone(number) or str(number), None)
         self._conversations_dirty = True
         if not save_data():
             with _DATA_LOCK:
@@ -1285,6 +1407,8 @@ class SmsApp(App):
                         if mid not in current_ids:
                             MESSAGES.append(item)
                             current_ids.add(mid)
+                        thread_key = canonical_phone(item.get("sender") or item.get("address")) or str(item.get("sender") or item.get("address") or "").strip()
+                        EMPTY_CONVERSATIONS.pop(thread_key, None)
             with _DATA_LOCK:
                 if max_seen > SMS_SYNC_TIME:
                     SMS_SYNC_TIME = max_seen
