@@ -54,15 +54,8 @@ jobs:
 
               echo "=== 1. Validate project ==="
 
-              test -f "$SPEC" || {
-                echo "ERROR: buildozer.spec not found"
-                exit 1
-              }
-
-              test -f "main.py" || {
-                echo "ERROR: main.py not found"
-                exit 1
-              }
+              test -f "$SPEC" || exit 1
+              test -f "main.py" || exit 1
 
               echo "=== 2. Install system tools ==="
 
@@ -71,11 +64,9 @@ jobs:
               apt-get update
 
               apt-get install -y --no-install-recommends \
-                curl \
-                unzip \
-                ca-certificates
+                curl unzip ca-certificates
 
-              echo "=== 3. Configure python-for-android ==="
+              echo "=== 3. Configure p4a ==="
 
               if grep -q "^p4a.branch[[:space:]]*=" "$SPEC"; then
                 sed -i "s/^p4a.branch[[:space:]]*=.*/p4a.branch = develop/" "$SPEC"
@@ -83,7 +74,7 @@ jobs:
                 sed -i "/^\[app\][[:space:]]*$/a p4a.branch = develop" "$SPEC"
               fi
 
-              echo "=== 4. Configure Buildozer SDK update ==="
+              echo "=== 4. Configure SDK update ==="
 
               if grep -q "^android.skip_update[[:space:]]*=" "$SPEC"; then
                 sed -i "s/^android.skip_update[[:space:]]*=.*/android.skip_update = True/" "$SPEC"
@@ -91,13 +82,12 @@ jobs:
                 sed -i "/^\[app\][[:space:]]*$/a android.skip_update = True" "$SPEC"
               fi
 
-              echo "=== 5. Prepare Android SDK ==="
+              echo "=== 5. Prepare SDK ==="
 
               mkdir -p "$SDK/cmdline-tools"
 
-              rm -rf \
-                "$SDK/cmdline-tools/latest" \
-                /tmp/android-cmdline-extract
+              rm -rf "$SDK/cmdline-tools/latest"
+              rm -rf /tmp/android-cmdline-extract
 
               echo "=== 6. Download command-line tools ==="
 
@@ -136,7 +126,7 @@ jobs:
 
               "$SDKMANAGER" --version
 
-              echo "=== 9. Accept Android licenses ==="
+              echo "=== 9. Accept licenses ==="
 
               set +e
               yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses
@@ -144,11 +134,11 @@ jobs:
               set -e
 
               if [ "$LICENSE_RC" -ne 0 ]; then
-                echo "ERROR: SDK license acceptance failed"
+                echo "ERROR: License acceptance failed"
                 exit "$LICENSE_RC"
               fi
 
-              echo "=== 10. Install stable Android SDK packages ==="
+              echo "=== 10. Install stable SDK packages ==="
 
               set +e
               yes | "$SDKMANAGER" \
@@ -162,25 +152,22 @@ jobs:
               set -e
 
               if [ "$INSTALL_RC" -ne 0 ]; then
-                echo "ERROR: Android SDK package installation failed"
+                echo "ERROR: SDK package installation failed"
                 exit "$INSTALL_RC"
               fi
 
-              echo "=== 11. Create Buildozer compatibility path ==="
+              echo "=== 11. Create legacy sdkmanager wrapper ==="
 
               mkdir -p "$SDK/tools/bin"
 
-              cat > "$SDK/tools/bin/sdkmanager" <<EOF
-              #!/bin/bash
-              exec "$SDK/cmdline-tools/latest/bin/sdkmanager" "\$@"
-              EOF
+              printf "%s\n" \
+                "#!/bin/bash" \
+                "exec \"$SDK/cmdline-tools/latest/bin/sdkmanager\" \"\$@\"" \
+                > "$SDK/tools/bin/sdkmanager"
 
               chmod +x "$SDK/tools/bin/sdkmanager"
 
-              test -x "$SDK/tools/bin/sdkmanager" || {
-                echo "ERROR: Legacy sdkmanager path was not created"
-                exit 1
-              }
+              test -x "$SDK/tools/bin/sdkmanager"
 
               "$SDK/tools/bin/sdkmanager" --version
 
@@ -189,7 +176,7 @@ jobs:
               AIDL="$SDK/build-tools/36.0.0/aidl"
 
               if [ ! -x "$AIDL" ]; then
-                echo "ERROR: AIDL executable not found"
+                echo "ERROR: AIDL not found"
 
                 find "$SDK/build-tools" \
                   -name aidl -type f -print 2>/dev/null || true
@@ -199,30 +186,22 @@ jobs:
 
               "$AIDL" --version
 
-              echo "=== 13. Verify Android platform ==="
+              echo "=== 13. Verify Android SDK ==="
 
               test -d "$SDK/platforms/android-36"
-
               test -x "$SDK/platform-tools/adb"
 
-              echo "Android SDK checks passed."
+              echo "Android SDK verified."
 
               echo "=== 14. Verify Java ==="
 
               java -version
 
-              echo "=== 15. Verify build configuration ==="
-
-              grep "^p4a.branch" "$SPEC"
-              grep "^android.skip_update" "$SPEC"
-              grep "^android.api" "$SPEC" || true
-              grep "^android.ndk" "$SPEC" || true
-
-              echo "=== 16. Build APK ==="
+              echo "=== 15. Build APK ==="
 
               buildozer android debug
 
-              echo "=== 17. Verify APK ==="
+              echo "=== 16. Verify APK ==="
 
               ls -lh bin/*.apk
 
