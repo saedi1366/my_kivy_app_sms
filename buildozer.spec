@@ -1,35 +1,31 @@
 [app]
 
-# مشخصات برنامه
 title = پیام‌رسان
 package.name = smsmessenger
 package.domain = ir.mostafa
+
+source.dir = .
+source.include_exts = py,png,jpg,jpeg,kv,atlas,ttf,json
+
 version = 2.0
 
-p4a.branch = develop
-android.ndk = 29
+requirements = python3,kivy,arabic-reshaper,python-bidi
 
-# مسیر فایل‌های پروژه
-source.dir = .
-source.include_exts = py,kv,png,jpg,jpeg,ttf,json
-source.exclude_dirs = .git,.venv,venv,__pycache__,.buildozer,bin
-
-# کتابخانه‌های موردنیاز
-# requirements = python3,kivy,arabic-reshaper,python-bidi
-requirements = python3,kivy,pyjnius,arabic-reshaper,python-bidi,android-notify
-
-# تنظیمات نمایش
 orientation = portrait
 fullscreen = 0
 
-# تنظیمات اندروید
-android.minapi = 24
-android.api = 36
-android.archs = arm64-v8a
+android.permissions = READ_SMS,RECEIVE_SMS,SEND_SMS,READ_CONTACTS
 
-# مجوزهای برنامه
-android.permissions = READ_SMS,RECEIVE_SMS,SEND_SMS,READ_CONTACTS,POST_NOTIFICATIONS
+android.api = 35
+android.minapi = 21
+android.ndk = 25b
 
-# تنظیمات امنیت و ساخت
+android.archs = arm64-v8a, armeabi-v7a
+
+android.allow_backup = True
 android.accept_sdk_license = True
-android.allow_backup = False
+
+[buildozer]
+
+log_level = 2
+warn_on_root = 0
