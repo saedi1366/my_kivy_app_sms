@@ -2,19 +2,18 @@
 name: Build Android APK
 
 on:
+  workflow_dispatch:
+
   push:
     branches:
       - main
     paths:
-      - "**/*.py"
-      - "**/*.kv"
-      - "**/*.ttf"
-      - "**/*.json"
-      - "**/*.java"
-      - "**/*.xml"
-      - "buildozer.spec"
-      - ".github/workflows/build.yml"
-  workflow_dispatch:
+      - '**/*.py'
+      - '**/*.kv'
+      - '**/*.ttf'
+      - '**/*.json'
+      - 'buildozer.spec'
+      - '.github/workflows/build.yml'
 
 permissions:
   contents: read
@@ -27,19 +26,21 @@ jobs:
   build:
     name: Build Kivy Android APK
     runs-on: ubuntu-22.04
-    timeout-minutes: 120
+    timeout-minutes: 90
 
     steps:
       - name: Checkout project
         uses: actions/checkout@v4
 
       - name: Build Android APK
+        shell: bash
         run: |
           docker pull ghcr.io/kivy/buildozer:latest
 
           docker run --rm \
+            -i \
             --entrypoint bash \
-            -v "${{ github.workspace }}:/home/user/hostcwd" \
+            -v "$GITHUB_WORKSPACE:/home/user/hostcwd" \
             -w /home/user/hostcwd \
             ghcr.io/kivy/buildozer:latest \
             -s <<'CONTAINER_SCRIPT'
@@ -346,4 +347,4 @@ jobs:
           path: bin/*.apk
           if-no-files-found: error
           retention-days: 14
-          
+          compression-level: 6
