@@ -1,22 +1,28 @@
+
 name: Build Kivy APK
 
 on:
   push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     timeout-minutes: 120
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Build APK in Docker
+      - name: Build APK
         run: |
           docker run --rm \
             --entrypoint bash \
@@ -26,28 +32,94 @@ jobs:
             -c '
               set -euo pipefail
 
-              echo "=== Configure the compatible python-for-android branch ==="
+              SPEC="buildozer.spec"
+              SDK="/root/.buildozer/android/platform/android-sdk"
+              CMDLINE_ZIP="/tmp/android-commandlinetools.zip"
+              CMDLINE_URL="https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip"
+              CMDLINE_SHA256="4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583"
 
-              if grep -q "^p4a.branch[[:space:]]*=" buildozer.spec; then
-                sed -i "s/^p4a.branch[[:space:]]*=.*/p4a.branch = develop/" buildozer.spec
+              echo "=== 1. Validate project ==="
+              test -f "$SPEC" || {
+                echo "ERROR: buildozer.spec not found"
+                exit 1
+              }
+
+              echo "=== 2. Configure p4a develop branch ==="
+              if grep -q "^p4a.branch[[:space:]]*=" "$SPEC"; then
+                sed -i "s/^p4a.branch[[:space:]]*=.*/p4a.branch = develop/" "$SPEC"
               else
-                sed -i "/^\[app\][[:space:]]*$/a p4a.branch = develop" buildozer.spec
+                sed -i "/^\[app\][[:space:]]*$/a p4a.branch = develop" "$SPEC"
               fi
 
-              sed -i "s/^android.api[[:space:]]*=.*/android.api = 36/" buildozer.spec
-              sed -i "s/^android.ndk[[:space:]]*=.*/android.ndk = 29/" buildozer.spec
+              echo "=== 3. Install Android command-line tools ==="
+              mkdir -p "$SDK/cmdline-tools"
+              rm -rf "$SDK/cmdline-tools/latest" /tmp/android-cmdline-extract
 
-              echo "=== Effective Android build settings ==="
-              grep -E "^(p4a.branch|android.api|android.ndk|android.minapi|android.archs)[[:space:]]*=" buildozer.spec || true
+              curl -fL --retry 3 "$CMDLINE_URL" -o "$CMDLINE_ZIP"
 
-              echo "=== Remove cached python-for-android master and its broken build venv ==="
-              rm -rf .buildozer/android/platform/python-for-android
-              rm -rf .buildozer/android/platform/build-*
+              echo "$CMDLINE_SHA256  $CMDLINE_ZIP" | sha256sum -c -
 
-              echo "=== Run Buildozer once ==="
+              mkdir -p /tmp/android-cmdline-extract
+              unzip -q "$CMDLINE_ZIP" -d /tmp/android-cmdline-extract
+
+              test -d /tmp/android-cmdline-extract/cmdline-tools/bin
+
+              mkdir -p "$SDK/cmdline-tools/latest"
+              cp -a /tmp/android-cmdline-extract/cmdline-tools/. "$SDK/cmdline-tools/latest/"
+
+              export ANDROID_HOME="$SDK"
+              export ANDROID_SDK_ROOT="$SDK"
+              export ANDROIDSDK="$SDK"
+              export PATH="$SDK/cmdline-tools/latest/bin:$SDK/platform-tools:$PATH"
+
+              SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+
+              test -x "$SDKMANAGER" || {
+                echo "ERROR: sdkmanager missing"
+                exit 1
+              }
+
+              echo "=== 4. Accept SDK licenses ==="
+              set +o pipefail
+              yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses
+              LICENSE_RC=$?
+              set -o pipefail
+
+              if [ "$LICENSE_RC" -ne 0 ]; then
+                echo "WARNING: sdkmanager licenses returned $LICENSE_RC"
+              fi
+
+              echo "=== 5. Install requested Build Tools ==="
+              set +o pipefail
+              yes | "$SDKMANAGER" \
+                --channel=3 \
+                --sdk_root="$SDK" \
+                "platform-tools" \
+                "platforms;android-35" \
+                "build-tools;38.0.0rc1"
+              INSTALL_RC=$?
+              set -o pipefail
+
+              if [ "$INSTALL_RC" -ne 0 ]; then
+                echo "ERROR: SDK package installation failed"
+                exit "$INSTALL_RC"
+              fi
+
+              echo "=== 6. Verify AIDL ==="
+              AIDL="$SDK/build-tools/38.0.0rc1/aidl"
+
+              if [ ! -x "$AIDL" ]; then
+                echo "ERROR: AIDL missing: $AIDL"
+                find "$SDK/build-tools" -name aidl -print 2>/dev/null || true
+                exit 1
+              fi
+
+              "$AIDL" --version
+
+              echo "=== 7. Build APK ==="
               buildozer android debug
 
-              echo "=== Build completed ==="
+              echo "=== BUILD SUCCESS ==="
             '
 
       - name: Upload APK
@@ -56,5 +128,4 @@ jobs:
           name: kivy-apk
           path: bin/*.apk
           if-no-files-found: error
-
           
