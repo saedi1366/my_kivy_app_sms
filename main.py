@@ -26,6 +26,10 @@ from kivy.uix.screenmanager import ScreenManager, Screen, SlideTransition
 from kivy.uix.widget import Widget
 from kivy.uix.modalview import ModalView
 from kivy.core.clipboard import Clipboard
+# Patch برای رفع خطای inside_group در Kivy
+from kivy.uix.actionbar import ActionButton
+if not hasattr(ActionButton, 'inside_group'):
+    ActionButton.inside_group = False
 
 # -------------------- Persian text and font --------------------
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
