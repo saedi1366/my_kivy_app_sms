@@ -407,8 +407,8 @@ class SmsApp(App):
     def build(self):
         self.title = "پیام‌رسان"
         Window.clearcolor = BG
-        # اصلاح کیبورد برای اینکه باکس ارسال روی کیبورد قرار بگیره
-        Window.softinput_mode = "pan"
+        # اصلاح کیبورد برای نمایش باکس ارسال بالای کیبورد
+        Window.softinput_mode = "below_target"
         try:
             Window.bind(on_keyboard=self.on_keyboard, on_request_close=self.on_request_close)
         except Exception: pass
@@ -447,8 +447,9 @@ class SmsApp(App):
         self.build_home()
         self.build_chat()
         self.build_contacts()
-        self.build_settings()
+        # اول صفحه تبلیغات ساخته بشه، بعد تنظیمات
         self.build_spam_screen()
+        self.build_settings()
         
         Clock.schedule_once(lambda dt: self.refresh_conversations(), 0.1)
         return self.screen_manager
@@ -1120,20 +1121,14 @@ class SmsApp(App):
             if not changed: return
         if not save_data(): self.set_status("ذخیره پیامک جدید ناموفق بود."); return
         
-        if HAS_NOTIFICATION:
-            try:
-                from android import notification
-                if any_spam:
-                    self.set_status("یک پیام تبلیغاتی در بخش پیام‌های فیلترشده ذخیره شد.")
-                    if self.screen_manager.current == "spam": self.refresh_spam_view()
-                else:
-                    notification.notify(title="پیام جدید", message=str(parsed_items[0][1]))
-                    self.refresh_conversations()
-                    if self.screen_manager.current == "chat":
-                        for sender, _, _ in parsed_items:
-                            if canonical_phone(sender) == canonical_phone(self.current_number): self.refresh_chat_messages(); break
-            except Exception as exc:
-                print("Notification error:", exc)
+        if any_spam:
+            self.set_status("یک پیام تبلیغاتی در بخش پیام‌های فیلترشده ذخیره شد.")
+            if self.screen_manager.current == "spam": self.refresh_spam_view()
+        else:
+            self.refresh_conversations()
+            if self.screen_manager.current == "chat":
+                for sender, _, _ in parsed_items:
+                    if canonical_phone(sender) == canonical_phone(self.current_number): self.refresh_chat_messages(); break
 
     def on_pause(self):
         self.stop_receiver()
