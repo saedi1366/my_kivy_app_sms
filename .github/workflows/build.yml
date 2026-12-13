@@ -33,7 +33,7 @@ jobs:
       - name: Checkout project
         uses: actions/checkout@v4
 
-      - name: Build APK inside Buildozer container
+      - name: Build APK
         run: |
           docker pull ghcr.io/kivy/buildozer:latest
 
@@ -52,35 +52,23 @@ jobs:
               CMDLINE_URL="https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip"
               CMDLINE_SHA256="4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583"
 
-              echo "=== 1. Validate project files ==="
+              echo "=== 1. Validate project ==="
 
-              test -f "$SPEC" || {
-                echo "ERROR: buildozer.spec not found"
-                exit 1
-              }
+              test -f "$SPEC"
+              test -f "main.py"
 
-              test -f "main.py" || {
-                echo "ERROR: main.py not found"
-                exit 1
-              }
-
-              echo "Project files found."
-
-              echo "=== 2. Install required system tools ==="
+              echo "=== 2. Install system tools ==="
 
               export DEBIAN_FRONTEND=noninteractive
 
               apt-get update
+
               apt-get install -y --no-install-recommends \
                 curl \
                 unzip \
                 ca-certificates
 
-              command -v curl
-              command -v unzip
-              command -v sha256sum
-
-              echo "=== 3. Configure python-for-android branch ==="
+              echo "=== 3. Configure p4a ==="
 
               if grep -q "^p4a.branch[[:space:]]*=" "$SPEC"; then
                 sed -i "s/^p4a.branch[[:space:]]*=.*/p4a.branch = develop/" "$SPEC"
@@ -88,9 +76,15 @@ jobs:
                 sed -i "/^\[app\][[:space:]]*$/a p4a.branch = develop" "$SPEC"
               fi
 
-              grep "^p4a.branch" "$SPEC"
+              echo "=== 4. Disable automatic SDK updates ==="
 
-              echo "=== 4. Prepare Android SDK directory ==="
+              if grep -q "^android.skip_update[[:space:]]*=" "$SPEC"; then
+                sed -i "s/^android.skip_update[[:space:]]*=.*/android.skip_update = True/" "$SPEC"
+              else
+                sed -i "/^\[app\][[:space:]]*$/a android.skip_update = True" "$SPEC"
+              fi
+
+              echo "=== 5. Prepare SDK ==="
 
               mkdir -p "$SDK/cmdline-tools"
 
@@ -98,13 +92,11 @@ jobs:
                 "$SDK/cmdline-tools/latest" \
                 /tmp/android-cmdline-extract
 
-              echo "=== 5. Download Android command-line tools ==="
+              echo "=== 6. Download command-line tools ==="
 
               curl -fL --retry 3 --retry-delay 3 \
                 "$CMDLINE_URL" \
                 -o "$CMDLINE_ZIP"
-
-              echo "=== 6. Verify downloaded file ==="
 
               echo "$CMDLINE_SHA256  $CMDLINE_ZIP" | sha256sum -c -
 
@@ -115,10 +107,7 @@ jobs:
               unzip -q "$CMDLINE_ZIP" \
                 -d /tmp/android-cmdline-extract
 
-              test -f "/tmp/android-cmdline-extract/cmdline-tools/bin/sdkmanager" || {
-                echo "ERROR: sdkmanager was not found in downloaded archive"
-                exit 1
-              }
+              test -f "/tmp/android-cmdline-extract/cmdline-tools/bin/sdkmanager"
 
               mkdir -p "$SDK/cmdline-tools/latest"
 
@@ -136,14 +125,11 @@ jobs:
 
               SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
 
-              test -x "$SDKMANAGER" || {
-                echo "ERROR: sdkmanager is missing or not executable"
-                exit 1
-              }
+              test -x "$SDKMANAGER"
 
               "$SDKMANAGER" --version
 
-              echo "=== 9. Accept Android SDK licenses ==="
+              echo "=== 9. Accept licenses ==="
 
               set +e
               yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses
@@ -151,56 +137,65 @@ jobs:
               set -e
 
               if [ "$LICENSE_RC" -ne 0 ]; then
-                echo "ERROR: Android SDK license acceptance failed"
+                echo "ERROR: License acceptance failed"
                 exit "$LICENSE_RC"
               fi
 
-              echo "=== 10. Install Android SDK packages ==="
+              echo "=== 10. Install stable Android packages ==="
 
               set +e
               yes | "$SDKMANAGER" \
-                --channel=3 \
+                --channel=0 \
                 --sdk_root="$SDK" \
                 "platform-tools" \
                 "platforms;android-36" \
-                "build-tools;38.0.0rc1"
+                "build-tools;36.0.0"
 
               INSTALL_RC=${PIPESTATUS[1]}
               set -e
 
               if [ "$INSTALL_RC" -ne 0 ]; then
-                echo "ERROR: Android SDK package installation failed"
+                echo "ERROR: Stable Android SDK package installation failed"
                 exit "$INSTALL_RC"
               fi
 
-              echo "=== 11. Verify AIDL ==="
+              echo "=== 11. Verify installed packages ==="
 
-              AIDL="$SDK/build-tools/38.0.0rc1/aidl"
-
-              if [ ! -x "$AIDL" ]; then
-                echo "ERROR: AIDL executable not found"
+              test -x "$SDK/build-tools/36.0.0/aidl" || {
+                echo "ERROR: AIDL not found in build-tools 36.0.0"
                 find "$SDK/build-tools" -name aidl -type f -print 2>/dev/null || true
                 exit 1
-              fi
+              }
 
-              "$AIDL" --version
+              test -d "$SDK/platforms/android-36"
+
+              test -x "$SDK/platform-tools/adb"
+
+              echo "AIDL and Android platform verified."
 
               echo "=== 12. Verify Java ==="
 
               java -version
 
-              echo "=== 13. Build Android APK ==="
+              echo "=== 13. Verify build configuration ==="
+
+              grep "^android.api" "$SPEC" || true
+              grep "^android.ndk" "$SPEC" || true
+              grep "^android.skip_update" "$SPEC"
+              grep "^p4a.branch" "$SPEC"
+
+              echo "=== 14. Build APK ==="
 
               buildozer android debug
 
-              echo "=== 14. Verify generated APK ==="
+              echo "=== 15. Verify APK ==="
 
               ls -lh bin/*.apk
 
               echo "=== BUILD SUCCESS ==="
             '
 
-      - name: Upload APK artifact
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: android-apk
