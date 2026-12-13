@@ -284,10 +284,14 @@ jobs:
 
           AIDL="$SDK/build-tools/36.0.0/aidl"
 
-          test -x "$AIDL" || {
-            echo "ERROR: AIDL executable missing"
+          if [ ! -x "$AIDL" ]; then
+            echo "ERROR: AIDL executable missing:"
+            ls -la "$SDK/build-tools/36.0.0/" || true
             exit 1
-          }
+          fi
+
+          echo "AIDL executable:"
+          ls -lh "$AIDL"
 
           mkdir -p /tmp/aidl-test/src/test
           mkdir -p /tmp/aidl-test/out
@@ -300,12 +304,26 @@ jobs:
             "}" \
             > /tmp/aidl-test/src/test/Test.aidl
 
-          "$AIDL" \
-            -I /tmp/aidl-test/src \
-            -o /tmp/aidl-test/out/Test.java \
-            /tmp/aidl-test/src/test/Test.aidl
+          echo "Running AIDL compilation test..."
 
-          test -f /tmp/aidl-test/out/Test.java
+          if ! "$AIDL" \
+            -I/tmp/aidl-test/src \
+            -o/tmp/aidl-test/out \
+            /tmp/aidl-test/src/test/Test.aidl
+          then
+            echo "ERROR: AIDL compilation failed."
+            echo "AIDL help output:"
+            "$AIDL" --help || true
+            echo "AIDL test files:"
+            find /tmp/aidl-test -type f -print
+            exit 1
+          fi
+
+          if [ ! -f /tmp/aidl-test/out/test/Test.java ]; then
+            echo "ERROR: AIDL did not generate Test.java"
+            find /tmp/aidl-test -type f -print
+            exit 1
+          fi
 
           echo "AIDL compilation test passed."
 
