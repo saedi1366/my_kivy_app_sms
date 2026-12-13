@@ -91,6 +91,9 @@ BLOCKED_NUMBERS = set()
 DELETED_SPAM_IDS = set()
 EMPTY_CONVERSATIONS = {}  # canonical number -> {number, name}; keeps cleared threads visible
 SMS_SYNC_TIME = 0
+SECURITY_AUTO_BLOCK_FLOOD = False  # local filtering only; cannot stop carrier delivery
+SECURITY_AUTO_LOCK_FLOOD = True   # lock the app UI after a detected SMS flood
+SECURITY_LOCK_ACTIVE = False      # persisted until the user unlocks with the app password
 
 _DATA_LOCK = threading.RLock()
 _SAVE_LOCK = threading.Lock()
@@ -142,12 +145,93 @@ def format_time(timestamp):
         return datetime.fromtimestamp(value).strftime("%H:%M")
     except Exception: return ""
 
-def is_spam_body(body, keywords_lower=None):
-    body_lower = str(body or "").lower()
-    if not body_lower: return False
+def _security_normalize_text(value):
+    text = str(value or "").lower()
+    # Normalize Persian/Arabic digits and remove invisible direction/zero-width marks.
+    digit_map = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+    text = text.translate(digit_map)
+    return re.sub(r"[\u200b-\u200f\u202a-\u202e\ufeff]", "", text)
+
+
+_SUSPICIOUS_URL_RE = re.compile(r"(?i)(?:https?://|www\.)[^\s<>\]\[(){}]+")
+_SHORTENER_HOSTS = ("bit.ly", "tinyurl.com", "t.co", "is.gd", "cutt.ly", "rb.gy", "shorturl.at")
+_PHISHING_TERMS = (
+    "رمز پویا", "رمز یکبار مصرف", "رمز یکبارمصرف", "اطلاعات کارت", "شماره کارت",
+    "cvv2", "کد امنیتی", "درگاه پرداخت", "پرداخت ناموفق", "حساب شما مسدود",
+    "حساب بانکی", "برنده جایزه", "برای دریافت جایزه", "فورا کلیک", "فوری کلیک",
+    "تایید هویت", "تأیید هویت", "اطلاعات خود را وارد", "فعال سازی حساب", "فعال‌سازی حساب"
+)
+
+
+def _message_time_ms(item):
+    try:
+        value = int(float(item.get("time", 0) or 0))
+        return value if value > 10**11 else value * 1000
+    except Exception:
+        return 0
+
+
+def detect_sms_flood(sender, body, timestamp, history=None):
+    """Detect an incoming burst locally; this cannot stop SMS delivery at carrier level."""
+    sender_key = canonical_phone(sender) or str(sender or "").strip().lower()
+    if not sender_key:
+        return False
+    now_ms = int(timestamp or 0)
+    if now_ms <= 0:
+        now_ms = int(time.time() * 1000)
+    elif now_ms < 10**11:
+        now_ms *= 1000
+    window_start = now_ms - 10 * 60 * 1000
+    repeat_start = now_ms - 2 * 60 * 1000
+    normalized_body = _security_normalize_text(body)
+    sender_count = 0
+    repeated_count = 0
+    for item in (history or []):
+        if not isinstance(item, dict) or item.get("type") != "received":
+            continue
+        item_sender = item.get("sender") or item.get("address") or ""
+        if (canonical_phone(item_sender) or str(item_sender).strip().lower()) != sender_key:
+            continue
+        item_time = _message_time_ms(item)
+        if not item_time or item_time > now_ms or item_time < window_start:
+            continue
+        sender_count += 1
+        if item_time >= repeat_start and _security_normalize_text(item.get("body", "")) == normalized_body:
+            repeated_count += 1
+    # Thresholds are intentionally conservative to reduce false positives.
+    return sender_count >= 7 or repeated_count >= 3
+
+
+def analyze_sms_security(sender, body, timestamp, history=None, keywords_lower=None):
+    text = _security_normalize_text(body)
+    reasons = []
+    if not text:
+        return False, reasons, False
     if keywords_lower is None:
-        keywords_lower = [str(w).lower() for w in SPAM_KEYWORDS if w]
-    return any(w and w in body_lower for w in keywords_lower)
+        keywords_lower = [_security_normalize_text(w) for w in SPAM_KEYWORDS if w]
+    if any(word and word in text for word in keywords_lower):
+        reasons.append("عبارت تبلیغاتی")
+    urls = _SUSPICIOUS_URL_RE.findall(str(body or ""))
+    for url in urls:
+        host = re.sub(r"(?i)^https?://", "", url).split("/", 1)[0].lower().strip(".,;:!?،؛")
+        if host.startswith("www."):
+            host = host[4:]
+        if host in _SHORTENER_HOSTS or host.startswith("xn--") or re.match(r"^\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?$", host):
+            reasons.append("پیوند کوتاه‌شده یا غیرمعمول")
+            break
+    if urls and any(term in text for term in _PHISHING_TERMS):
+        reasons.append("احتمال فیشینگ یا سرقت اطلاعات")
+    elif any(term in text for term in _PHISHING_TERMS):
+        reasons.append("درخواست حساس یا مشکوک")
+    flood = detect_sms_flood(sender, body, timestamp, history)
+    if flood:
+        reasons.append("دریافت پیام‌های پرتعداد از یک فرستنده")
+    return bool(reasons), list(dict.fromkeys(reasons)), flood
+
+
+def is_spam_body(body, keywords_lower=None):
+    flagged, _reasons, _flood = analyze_sms_security("", body, 0, [], keywords_lower)
+    return flagged
 
 # -------------------- Storage load/save --------------------
 SPAM_RETENTION_DAYS = 3
@@ -177,7 +261,7 @@ def cleanup_old_spam(now_ms=None):
     return removed
 
 def load_data():
-    global SPAM_KEYWORDS, MESSAGES, APP_PASSWORD, BLOCKED_NUMBERS, DELETED_SPAM_IDS, EMPTY_CONVERSATIONS, SMS_SYNC_TIME
+    global SPAM_KEYWORDS, MESSAGES, APP_PASSWORD, BLOCKED_NUMBERS, DELETED_SPAM_IDS, EMPTY_CONVERSATIONS, SMS_SYNC_TIME, SECURITY_AUTO_BLOCK_FLOOD, SECURITY_AUTO_LOCK_FLOOD, SECURITY_LOCK_ACTIVE
     try:
         if not os.path.isfile(DATA_FILE): return
         with open(DATA_FILE, "r", encoding="utf-8") as file:
@@ -189,6 +273,9 @@ def load_data():
         deleted = data.get("deleted_spam_ids", [])
         sync_time = data.get("sms_sync_time", 0)
         empty_conversations = data.get("empty_conversations", {})
+        security_auto_block_flood = data.get("security_auto_block_flood", False)
+        security_auto_lock_flood = data.get("security_auto_lock_flood", True)
+        security_lock_active = data.get("security_lock_active", False)
         
         if not isinstance(keywords, list): keywords = list(DEFAULT_KEYWORDS)
         if not isinstance(messages, list): messages = []
@@ -213,6 +300,9 @@ def load_data():
             DELETED_SPAM_IDS = deleted_set
             EMPTY_CONVERSATIONS = {str(k): v for k, v in empty_conversations.items() if isinstance(v, dict)}
             SMS_SYNC_TIME = sync_time
+            SECURITY_AUTO_BLOCK_FLOOD = bool(security_auto_block_flood)
+            SECURITY_AUTO_LOCK_FLOOD = bool(security_auto_lock_flood)
+            SECURITY_LOCK_ACTIVE = bool(security_lock_active)
         removed_spam = cleanup_old_spam()
         if removed_spam:
             print("Expired spam messages removed:", removed_spam)
@@ -237,6 +327,9 @@ def save_data():
                         "deleted_spam_ids": sorted(DELETED_SPAM_IDS),
                         "empty_conversations": dict(EMPTY_CONVERSATIONS),
                         "sms_sync_time": int(SMS_SYNC_TIME),
+                        "security_auto_block_flood": bool(SECURITY_AUTO_BLOCK_FLOOD),
+                        "security_auto_lock_flood": bool(SECURITY_AUTO_LOCK_FLOOD),
+                        "security_lock_active": bool(SECURITY_LOCK_ACTIVE),
                     }
                 with open(temp, "w", encoding="utf-8") as file:
                     json.dump(payload, file, ensure_ascii=False, separators=(",", ":"))
@@ -543,6 +636,8 @@ class SmsApp(App):
         self.current_name = ""
         self.chat_loaded_limit = 100
         self.permission_ready = False
+        self.security_lock_modal = None
+        self._ding_tone = None
         
         self.screen_manager = ScreenManager(transition=SlideTransition(duration=0.16))
         self.home = HomeScreen(name="home")
@@ -578,7 +673,151 @@ class SmsApp(App):
         self.build_settings()
         
         Clock.schedule_once(lambda dt: self.refresh_conversations(), 0.1)
+        if SECURITY_LOCK_ACTIVE:
+            Clock.schedule_once(lambda dt: self.show_security_lock(), 0.7)
+        Clock.schedule_once(lambda dt: self.handle_external_send_intent(), 0.9)
         return self.screen_manager
+
+    def play_ding(self):
+        """Play one short notification tone for a normal incoming SMS."""
+        if platform != "android" or not ANDROID_READY:
+            return
+        try:
+            # When this app is default, the native SMS receiver posts the audible system notification.
+            if self.check_default_sms_role():
+                return
+            ToneGenerator = autoclass("android.media.ToneGenerator")
+            self._ding_tone = ToneGenerator(ToneGenerator.STREAM_NOTIFICATION, 75)
+            self._ding_tone.startTone(ToneGenerator.TONE_PROP_ACK, 170)
+            Clock.schedule_once(lambda dt: self._stop_ding(), 0.28)
+        except Exception as exc:
+            print("Ding sound unavailable:", exc)
+
+    def _stop_ding(self):
+        try:
+            if self._ding_tone:
+                self._ding_tone.stopTone()
+                self._ding_tone.release()
+        except Exception:
+            pass
+        self._ding_tone = None
+
+    def request_default_sms_role(self, *_):
+        """Ask Android to make this app the default SMS handler."""
+        if platform != "android" or not ANDROID_READY:
+            self.set_status("انتخاب برنامه پیامک پیش‌فرض فقط روی اندروید انجام می‌شود.")
+            return
+        try:
+            Build = autoclass("android.os.Build")
+            Intent = autoclass("android.content.Intent")
+            if int(Build.VERSION.SDK_INT) >= 29:
+                RoleManager = autoclass("android.app.role.RoleManager")
+                manager = mActivity.getSystemService("role")
+                if manager is None or not manager.isRoleAvailable(RoleManager.ROLE_SMS):
+                    self.set_status("نقش برنامه پیامک در این دستگاه در دسترس نیست.")
+                    return
+                if manager.isRoleHeld(RoleManager.ROLE_SMS):
+                    self.set_status("این برنامه هم‌اکنون پیامک پیش‌فرض است.")
+                    return
+                request_intent = manager.createRequestRoleIntent(RoleManager.ROLE_SMS)
+                mActivity.startActivityForResult(request_intent, 7341)
+            else:
+                change_intent = Intent("android.provider.Telephony.ACTION_CHANGE_DEFAULT")
+                change_intent.putExtra("package", mActivity.getPackageName())
+                mActivity.startActivityForResult(change_intent, 7341)
+            self.set_status("درخواست انتخاب پیامک پیش‌فرض باز شد؛ تأیید را در پنجره اندروید بزن.")
+        except Exception as exc:
+            self.set_status("درخواست پیامک پیش‌فرض ناموفق بود: " + str(exc))
+
+    def handle_external_send_intent(self):
+        """Handle sms:/smsto: links launched by other Android apps."""
+        if platform != "android" or not ANDROID_READY:
+            return
+        try:
+            intent = mActivity.getIntent()
+            if intent is None or str(intent.getAction() or "") != "android.intent.action.SENDTO":
+                return
+            data = intent.getData()
+            address = str(data.getSchemeSpecificPart() or "").strip() if data is not None else ""
+            body = intent.getStringExtra("sms_body")
+            if not body:
+                try:
+                    body = intent.getCharSequenceExtra("android.intent.extra.TEXT")
+                except Exception:
+                    body = ""
+            if not address:
+                self.manual_number_dialog()
+                return
+            self.open_chat(address, self.contact_name(address))
+            if body:
+                self.chat_input.text = str(body)
+            self.chat_input.focus = True
+        except Exception as exc:
+            print("External SENDTO intent error:", exc)
+
+    def check_default_sms_role(self):
+        if platform != "android" or not ANDROID_READY:
+            return False
+        try:
+            Build = autoclass("android.os.Build")
+            if int(Build.VERSION.SDK_INT) >= 29:
+                RoleManager = autoclass("android.app.role.RoleManager")
+                manager = mActivity.getSystemService("role")
+                return bool(manager and manager.isRoleHeld(RoleManager.ROLE_SMS))
+            TelephonySms = autoclass("android.provider.Telephony$Sms")
+            return str(TelephonySms.getDefaultSmsPackage(mActivity)) == str(mActivity.getPackageName())
+        except Exception as exc:
+            print("Default SMS role check error:", exc)
+            return False
+
+    def show_security_lock(self):
+        """Lock app interaction while continuing to receive and quarantine SMS."""
+        global SECURITY_LOCK_ACTIVE
+        if not SECURITY_LOCK_ACTIVE or self.security_lock_modal is not None:
+            return
+        panel = ModalView(size_hint=(0.90, None), height=dp(290), auto_dismiss=False,
+                          background_color=(0, 0, 0, 0.55))
+        content = RoundedPanel(orientation="vertical", padding=dp(17), spacing=dp(9), bg=SURFACE)
+        content.add_widget(Txt("محافظت اضطراری فعال شد", size=sp(19), bold=True, color=RED,
+                               align="center", size_hint_y=None, height=dp(42)))
+        content.add_widget(Txt("موج پیامک مشکوک شناسایی شد. برنامه برای جلوگیری از تعامل ناخواسته قفل شده است.",
+                               size=sp(12), color=INK, align="center", shorten=False,
+                               size_hint_y=None, height=dp(58)))
+        content.add_widget(Txt("پیام‌های دریافتی حذف نمی‌شوند؛ در دوره محافظت در بخش پیام‌های مشکوک نگهداری می‌شوند.",
+                               size=sp(11), color=MUTED, align="center", shorten=False,
+                               size_hint_y=None, height=dp(48)))
+        password = Field("رمز عبور برنامه برای بازکردن قفل", height=dp(48))
+        password.password = True
+        content.add_widget(password)
+        feedback = Txt("", size=sp(11), color=RED, align="center", size_hint_y=None, height=dp(24))
+        content.add_widget(feedback)
+
+        def unlock(*_):
+            global SECURITY_LOCK_ACTIVE
+            if password.text == APP_PASSWORD:
+                SECURITY_LOCK_ACTIVE = False
+                save_data()
+                panel.dismiss()
+                self.security_lock_modal = None
+                password.text = ""
+                self.set_status("قفل امنیتی با رمز برنامه باز شد.")
+            else:
+                feedback.text = fa("رمز واردشده صحیح نیست.")
+                password.text = ""
+
+        content.add_widget(ModernActionButton("بازکردن قفل امنیتی", unlock, primary=True, height=dp(46)))
+        panel.add_widget(content)
+        self.security_lock_modal = panel
+        panel.bind(on_dismiss=lambda *_: setattr(self, "security_lock_modal", None))
+        panel.open()
+
+    def activate_security_lock(self):
+        global SECURITY_LOCK_ACTIVE
+        if not SECURITY_AUTO_LOCK_FLOOD:
+            return
+        SECURITY_LOCK_ACTIVE = True
+        save_data()
+        Clock.schedule_once(lambda dt: self.show_security_lock(), 0.05)
 
     def _build_contact_name_cache(self):
         cache = {}
@@ -746,7 +985,7 @@ class SmsApp(App):
         header.add_widget(Txt("پیام‌های تبلیغاتی", size=sp(20), bold=True))
         header.add_widget(ModernActionButton("بازگشت", lambda *_: self.go("settings"), height=dp(40), size_hint_x=None, width=dp(82)))
         root.add_widget(header)
-        self.spam_status = Txt("پیام‌های تبلیغاتی پس از ۳ روز خودکار پاک می‌شوند.", size=sp(11), color=MUTED, size_hint_y=None, height=dp(26))
+        self.spam_status = Txt("پیام‌های تبلیغاتی و مشکوک؛ تشخیص محلی است و دریافت شبکه‌ای را متوقف نمی‌کند.", size=sp(10), color=MUTED, size_hint_y=None, height=dp(30))
         root.add_widget(self.spam_status)
         actions = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(6))
         actions.add_widget(ModernActionButton("انتخاب", self.toggle_spam_selection))
@@ -790,9 +1029,12 @@ class SmsApp(App):
         def make_spam_row(item):
             mid = message_id(item)
             selected = mid in self.spam_selected_ids
-            row = RoundedPanel(orientation="vertical", size_hint_y=None, height=dp(94), padding=[dp(12), dp(8)], spacing=dp(4), bg=PALE_BLUE if selected else SURFACE)
+            row = RoundedPanel(orientation="vertical", size_hint_y=None, height=dp(110), padding=[dp(12), dp(8)], spacing=dp(4), bg=PALE_BLUE if selected else SURFACE)
             row.add_widget(Txt(("☑ " if selected else "☐ ") + str(item.get("sender") or item.get("address", "")), size=sp(13), bold=True, color=PRIMARY))
             row.add_widget(Txt(str(item.get("body", "")), size=sp(12), color=INK))
+            reason = "، ".join(item.get("security_reason", [])) if isinstance(item.get("security_reason"), list) else ""
+            if reason:
+                row.add_widget(Txt("هشدار: " + reason, size=sp(10), color=RED))
             row.add_widget(Txt(format_time(item.get("time", 0)), size=sp(9), color=MUTED))
             row.bind(on_touch_up=lambda obj, touch, msg_id=mid: self._spam_row_touched(obj, touch, msg_id))
             return row
@@ -1143,6 +1385,7 @@ class SmsApp(App):
         self.settings_content.clear_widgets()
         self.settings_status = Txt("", size=sp(11), color=GREEN, size_hint_y=None, height=dp(26))
         self.settings_content.add_widget(self.settings_status)
+        self.settings_content.add_widget(ModernActionButton("انتخاب به‌عنوان پیامک پیش‌فرض اندروید", self.request_default_sms_role, primary=True))
         if not self.settings_unlocked:
             self.settings_content.add_widget(Txt("برای مدیریت فیلتر پیامک، رمز عبور را وارد کنید.", size=sp(13), color=MUTED, size_hint_y=None, height=dp(42)))
             self.password_input = Field("رمز عبور", height=dp(48))
@@ -1152,9 +1395,18 @@ class SmsApp(App):
             self.settings_content.add_widget(Widget())
             self.settings_content.add_widget(Txt("نسخه ۲٫۰  •  پیام‌رسان هوشمند", size=sp(10), color=MUTED, align="center", shorten=False, size_hint_y=None, height=dp(28)))
             return
-        self.settings_content.add_widget(Txt("مدیریت کلمات تبلیغاتی", size=sp(16), bold=True, size_hint_y=None, height=dp(34)))
-        self.settings_content.add_widget(ModernActionButton("پیام‌های تبلیغاتی", self.open_spam_screen, primary=True))
+        self.settings_content.add_widget(Txt("محافظت امنیتی پیامک", size=sp(16), bold=True, size_hint_y=None, height=dp(34)))
+        self.security_status = Txt("تشخیص پیام‌های پرتعداد و لینک‌های مشکوک فعال است.", size=sp(11), color=MUTED, size_hint_y=None, height=dp(34))
+        self.settings_content.add_widget(self.security_status)
+        auto_block_label = "خاموش کردن مسدودسازی خودکار موج پیام" if SECURITY_AUTO_BLOCK_FLOOD else "فعال‌کردن مسدودسازی خودکار موج پیام"
+        self.security_auto_block_button = ModernActionButton(auto_block_label, self.toggle_security_auto_block)
+        self.settings_content.add_widget(self.security_auto_block_button)
+        lock_label = "خاموش کردن قفل خودکار هنگام موج پیام" if SECURITY_AUTO_LOCK_FLOOD else "فعال‌کردن قفل خودکار هنگام موج پیام"
+        self.security_auto_lock_button = ModernActionButton(lock_label, self.toggle_security_auto_lock)
+        self.settings_content.add_widget(self.security_auto_lock_button)
+        self.settings_content.add_widget(ModernActionButton("پیام‌های تبلیغاتی و مشکوک", self.open_spam_screen, primary=True))
         self.settings_content.add_widget(ModernActionButton("مدیریت شماره‌های مسدود", self.open_blocked_numbers))
+        self.settings_content.add_widget(Txt("مدیریت کلمات تبلیغاتی", size=sp(16), bold=True, size_hint_y=None, height=dp(34)))
         self.keyword_input = Field("کلمه یا عبارت جدید", height=dp(46))
         self.settings_content.add_widget(self.keyword_input)
         self.settings_content.add_widget(ModernActionButton("＋ افزودن کلمه", self.add_keyword, primary=True))
@@ -1163,6 +1415,34 @@ class SmsApp(App):
         self.settings_content.add_widget(ModernActionButton("تغییر رمز عبور", self.open_change_password))
         self.settings_content.add_widget(ModernActionButton("قفل کردن تنظیمات", self.lock_settings))
         self.refresh_keywords()
+
+    def toggle_security_auto_block(self, *_):
+        global SECURITY_AUTO_BLOCK_FLOOD
+        SECURITY_AUTO_BLOCK_FLOOD = not SECURITY_AUTO_BLOCK_FLOOD
+        save_data()
+        if hasattr(self, "security_auto_block_button"):
+            self.security_auto_block_button.text = fa(
+                "خاموش کردن مسدودسازی خودکار موج پیام" if SECURITY_AUTO_BLOCK_FLOOD
+                else "فعال‌کردن مسدودسازی خودکار موج پیام"
+            )
+        if hasattr(self, "security_status"):
+            self.security_status.text = fa(
+                "فرستنده‌های دارای موج پیام، به‌صورت محلی مسدود می‌شوند؛ پیامک شبکه متوقف نمی‌شود."
+                if SECURITY_AUTO_BLOCK_FLOOD else
+                "موج پیام شناسایی و علامت‌گذاری می‌شود؛ مسدودسازی خودکار خاموش است."
+            )
+        self.set_status("تنظیم محافظت در برابر موج پیام ذخیره شد.")
+
+    def toggle_security_auto_lock(self, *_):
+        global SECURITY_AUTO_LOCK_FLOOD
+        SECURITY_AUTO_LOCK_FLOOD = not SECURITY_AUTO_LOCK_FLOOD
+        save_data()
+        if hasattr(self, "security_auto_lock_button"):
+            self.security_auto_lock_button.text = fa(
+                "خاموش کردن قفل خودکار هنگام موج پیام" if SECURITY_AUTO_LOCK_FLOOD
+                else "فعال‌کردن قفل خودکار هنگام موج پیام"
+            )
+        self.set_status("تنظیم قفل اضطراری ذخیره شد.")
 
     def open_blocked_numbers(self, *_):
         if not self.settings_unlocked:
@@ -1276,7 +1556,31 @@ class SmsApp(App):
         self.settings_unlocked = False
         self.refresh_settings_view()
 
+    def insert_sent_sms_provider(self, number, body, timestamp_ms):
+        """Store outgoing SMS in Android's provider when this app is the default handler."""
+        try:
+            if not self.check_default_sms_role():
+                return False
+            ContentValues = autoclass("android.content.ContentValues")
+            Uri = autoclass("android.net.Uri")
+            values = ContentValues()
+            values.put("address", str(number))
+            values.put("body", str(body))
+            values.put("date", int(timestamp_ms))
+            values.put("read", 1)
+            values.put("seen", 1)
+            values.put("type", 2)  # Telephony.Sms.MESSAGE_TYPE_SENT
+            values.put("status", -1)
+            mActivity.getContentResolver().insert(Uri.parse("content://sms/sent"), values)
+            return True
+        except Exception as exc:
+            print("Sent SMS provider insert failed:", exc)
+            return False
+
     def send_from_chat(self, *_):
+        if SECURITY_LOCK_ACTIVE:
+            self.set_status("قفل امنیتی فعال است؛ تا بازکردن قفل امکان ارسال پیام وجود ندارد.")
+            return
         message = self.chat_input.text.strip()
         raw_number = self.current_number.strip() or self.chat_recipient.text.strip()
         if not raw_number: self.set_status("شماره گیرنده را وارد کنید."); self.chat_recipient.focus = True; return
@@ -1301,6 +1605,7 @@ class SmsApp(App):
             parts = manager.divideMessage(message)
             if parts is not None and parts.size() > 1: manager.sendMultipartTextMessage(number, None, parts, None, None)
             else: manager.sendTextMessage(number, None, message, None, None)
+            self.insert_sent_sms_provider(number, message, int(new_item["time"]))
             
             self.current_number = number; self.current_name = self.contact_name(number)
             self.recipient_bar.height = 0; self.chat_title.text = fa(self.current_name)
@@ -1369,6 +1674,7 @@ class SmsApp(App):
                 existing_keys.add((canonical_phone(item.get("sender") or item.get("address")), str(item.get("body", "")), int(item.get("time", 0) or 0)))
             additions = []
             max_seen = sync_before
+            provider_flood_detected = False
             if cursor:
                 address_col = cursor.getColumnIndex("address")
                 body_col = cursor.getColumnIndex("body")
@@ -1394,7 +1700,17 @@ class SmsApp(App):
                         continue
                     is_sent = kind in (2, 4, 5, 6)
                     item = {"sender": canon_addr, "body": body, "time": date, "type": "sent" if is_sent else "received"}
-                    item["spam"] = bool(kind == 1 and any(w and w in body.lower() for w in keywords_lower))
+                    item["spam"] = False
+                    item["security_reason"] = []
+                    if kind == 1:
+                        risk_history = existing_messages + additions
+                        flagged, reasons, _flood = analyze_sms_security(canon_addr, body, date, risk_history, keywords_lower)
+                        provider_flood_detected = provider_flood_detected or bool(_flood)
+                        if SECURITY_LOCK_ACTIVE:
+                            flagged = True
+                            reasons = list(reasons) + ["دریافت در دوره قفل امنیتی"]
+                        item["spam"] = bool(flagged)
+                        item["security_reason"] = reasons
                     if message_id(item) in deleted_snapshot:
                         continue
                     additions.append(item)
@@ -1425,6 +1741,8 @@ class SmsApp(App):
                     Clock.schedule_once(lambda dt: self.refresh_spam_view(), 0)
                 if self.screen_manager.current == "chat" and self.current_number:
                     Clock.schedule_once(lambda dt: self.refresh_chat_messages(), 0)
+            if provider_flood_detected and SECURITY_AUTO_LOCK_FLOOD:
+                Clock.schedule_once(lambda dt: self.activate_security_lock(), 0)
         except Exception as exc:
             print("SMS provider query error:", exc)
             Clock.schedule_once(lambda dt, e=str(exc): self.set_status("همگام‌سازی پیامک ناموفق بود: " + e), 0)
@@ -1460,7 +1778,10 @@ class SmsApp(App):
         if denied: self.set_status("برای استفاده کامل، دسترسی به پیامک و مخاطبین الزامی است."); return
             
         self.permission_ready = True
-        self.set_status("مجوزها تأیید شدند؛ در حال خواندن پیام‌ها و مخاطبین…")
+        if self.check_default_sms_role():
+            self.set_status("مجوزها تأیید شدند؛ برنامه پیامک پیش‌فرض است. در حال همگام‌سازی…")
+        else:
+            self.set_status("مجوزها تأیید شدند؛ برای انتخاب پیش‌فرض به تنظیمات بروید.")
         
         threading.Thread(target=self.load_contacts_android, daemon=True).start()
         self._last_sms_sync_wall = time.time()
@@ -1471,7 +1792,10 @@ class SmsApp(App):
     def start_receiver(self):
         if not ANDROID_READY or self.receiver_started: return
         try:
-            self.receiver = BroadcastReceiver(self.on_sms_received, actions=["android.provider.Telephony.SMS_RECEIVED"])
+            self.receiver = BroadcastReceiver(self.on_sms_received, actions=[
+                "android.provider.Telephony.SMS_RECEIVED",
+                "ir.mostafa.smsmessenger.SMS_RECEIVED_LOCAL",
+            ])
             self.receiver.start()
             self.receiver_started = True
             self.set_status("دریافت پیامک جدید فعال است.")
@@ -1487,6 +1811,17 @@ class SmsApp(App):
         try:
             extras = intent.getExtras()
             if extras is None: return
+            try:
+                action = str(intent.getAction() or "")
+            except Exception:
+                action = ""
+            if action == "ir.mostafa.smsmessenger.SMS_RECEIVED_LOCAL":
+                sender = str(extras.getString("sender") or "").strip()
+                body = str(extras.getString("body") or "").strip()
+                timestamp = int(extras.getLong("timestamp"))
+                if sender and body:
+                    self._handle_incoming_sms([(sender, body, timestamp)])
+                return
             pdus = extras.get("pdus")
             if not pdus: return
             fmt = None
@@ -1515,31 +1850,70 @@ class SmsApp(App):
         except Exception as exc: print("SMS receiver error:", exc)
 
     def _handle_incoming_sms(self, parsed_items):
+        global SECURITY_AUTO_BLOCK_FLOOD
+        auto_blocked = set()
         with _DATA_LOCK:
-            keywords_lower = [str(w).lower() for w in SPAM_KEYWORDS if w]
+            keywords_lower = [_security_normalize_text(w) for w in SPAM_KEYWORDS if w]
             blocked_snapshot = set(BLOCKED_NUMBERS)
             existing_ids = set(message_id(existing) for existing in MESSAGES)
-            changed = False; any_spam = False
-            for sender, body, timestamp in parsed_items:
+            security_history = list(MESSAGES)
+            changed = False
+            any_flagged = False
+            any_flood = False
+            any_normal_incoming = False
+            for sender, body, timestamp in sorted(parsed_items, key=lambda x: int(x[2] or 0)):
                 canon_sender = canonical_phone(sender) or sender
                 if canon_sender in blocked_snapshot:
                     continue
-                spam = is_spam_body(body, keywords_lower)
-                if spam: any_spam = True
-                new_message = {"sender": canon_sender, "body": body, "time": timestamp, "type": "received", "spam": spam}
+                flagged, reasons, flood = analyze_sms_security(
+                    canon_sender, body, timestamp, security_history, keywords_lower
+                )
+                if SECURITY_LOCK_ACTIVE:
+                    flagged = True
+                    reasons = list(reasons) + ["دریافت در دوره قفل امنیتی"]
+                new_message = {
+                    "sender": canon_sender,
+                    "body": body,
+                    "time": timestamp,
+                    "type": "received",
+                    "spam": bool(flagged),
+                    "security_reason": reasons,
+                }
                 new_id = message_id(new_message)
-                if new_id in existing_ids: continue
-                MESSAGES.append(new_message); existing_ids.add(new_id); changed = True
-            if not changed: return
-        if not save_data(): self.set_status("ذخیره پیامک جدید ناموفق بود."); return
+                if new_id in existing_ids:
+                    continue
+                MESSAGES.append(new_message)
+                security_history.append(new_message)
+                existing_ids.add(new_id)
+                changed = True
+                any_flagged = any_flagged or flagged
+                any_flood = any_flood or flood
+                if not flagged and not SECURITY_LOCK_ACTIVE:
+                    any_normal_incoming = True
+                if flood and SECURITY_AUTO_BLOCK_FLOOD:
+                    auto_blocked.add(canon_sender)
+            if auto_blocked:
+                BLOCKED_NUMBERS.update(auto_blocked)
+            if not changed and not auto_blocked:
+                return
+        if not save_data():
+            self.set_status("ذخیره پیامک جدید ناموفق بود.")
+            return
         self._conversations_dirty = True
-        if any_spam:
+        if any_flagged:
             self._spam_dirty = True
-        
-        if any_spam:
-            self.set_status("یک پیام تبلیغاتی در بخش پیام‌های فیلترشده ذخیره شد.")
-            if self.screen_manager.current == "spam":
-                self.refresh_spam_view()
+        if any_flood and SECURITY_AUTO_LOCK_FLOOD:
+            self.activate_security_lock()
+        elif any_normal_incoming and not SECURITY_LOCK_ACTIVE:
+            self.play_ding()
+        if auto_blocked:
+            self.set_status("موج پیام شناسایی شد؛ فرستنده در برنامه مسدود شد. توجه: دریافت شبکه‌ای متوقف نشده است.")
+        elif any_flood:
+            self.set_status("هشدار: موج پیام از یک فرستنده شناسایی و در بخش مشکوک ذخیره شد.")
+        elif any_flagged:
+            self.set_status("پیام مشکوک یا تبلیغاتی در بخش پیام‌های فیلترشده ذخیره شد.")
+        if any_flagged and self.screen_manager.current == "spam":
+            self.refresh_spam_view()
         if self.screen_manager.current == "home":
             self.refresh_conversations()
         elif self.screen_manager.current == "chat":
@@ -1553,7 +1927,11 @@ class SmsApp(App):
         return True
 
     def on_resume(self):
+        if SECURITY_LOCK_ACTIVE:
+            Clock.schedule_once(lambda dt: self.show_security_lock(), 0.2)
         if platform == "android" and self.permission_ready:
+            if self.check_default_sms_role():
+                self.set_status("این برنامه پیامک پیش‌فرض دستگاه است.")
             self.start_receiver()
             now = time.time()
             if now - self._last_sms_sync_wall >= 30:
@@ -1562,6 +1940,7 @@ class SmsApp(App):
 
     def on_stop(self):
         self.stop_receiver()
+        self._stop_ding()
         try:
             Window.unbind(on_request_close=self.on_request_close)
             Window.unbind(on_keyboard=self.on_keyboard)
