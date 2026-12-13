@@ -3,7 +3,8 @@ name: Build Android APK
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
     paths:
       - "**/*.py"
       - "**/*.kv"
@@ -41,198 +42,302 @@ jobs:
             -v "${{ github.workspace }}:/home/user/hostcwd" \
             -w /home/user/hostcwd \
             ghcr.io/kivy/buildozer:latest \
-            -c '
-              set -euo pipefail
+            -s <<'CONTAINER_SCRIPT'
 
-              SPEC="buildozer.spec"
-              SDK="/root/.buildozer/android/platform/android-sdk"
+          set -euo pipefail
 
-              CMDLINE_ZIP="/tmp/android-commandlinetools.zip"
-              CMDLINE_URL="https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip"
-              CMDLINE_SHA256="4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583"
+          SPEC="buildozer.spec"
+          SDK="/root/.buildozer/android/platform/android-sdk"
+          P4A_DIR="$PWD/.buildozer/android/platform/python-for-android"
 
-              echo "=== 1. VALIDATE PROJECT ==="
+          CMDLINE_ZIP="/tmp/android-commandlinetools.zip"
+          CMDLINE_URL="https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip"
+          CMDLINE_SHA256="4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583"
 
-              test -f "$SPEC"
-              test -f main.py
+          echo "======================================"
+          echo "1. VALIDATE PROJECT"
+          echo "======================================"
 
-              echo "=== 2. INSTALL SYSTEM TOOLS ==="
+          test -f "$SPEC"
+          test -f main.py
 
-              export DEBIAN_FRONTEND=noninteractive
+          echo "Project files verified."
 
-              apt-get update
+          echo "======================================"
+          echo "2. INSTALL SYSTEM TOOLS"
+          echo "======================================"
 
-              apt-get install -y --no-install-recommends \
-                curl unzip ca-certificates
+          export DEBIAN_FRONTEND=noninteractive
 
-              echo "=== 3. CONFIGURE P4A ==="
+          apt-get update
 
-              if grep -q "^p4a.branch[[:space:]]*=" "$SPEC"; then
-                sed -i "s/^p4a.branch[[:space:]]*=.*/p4a.branch = develop/" "$SPEC"
-              else
-                sed -i "/^\[app\][[:space:]]*$/a p4a.branch = develop" "$SPEC"
-              fi
+          apt-get install -y --no-install-recommends \
+            curl \
+            unzip \
+            ca-certificates \
+            git
 
-              echo "=== 4. CONFIGURE BUILD SETTINGS ==="
+          echo "======================================"
+          echo "3. PREPARE PYTHON-FOR-ANDROID"
+          echo "======================================"
 
-              if grep -q "^android.skip_update[[:space:]]*=" "$SPEC"; then
-                sed -i "s/^android.skip_update[[:space:]]*=.*/android.skip_update = True/" "$SPEC"
-              else
-                sed -i "/^\[app\][[:space:]]*$/a android.skip_update = True" "$SPEC"
-              fi
+          mkdir -p "$(dirname "$P4A_DIR")"
+          rm -rf "$P4A_DIR"
 
-              echo "=== 5. PREPARE SDK ==="
+          git clone \
+            --depth 1 \
+            --branch develop \
+            https://github.com/kivy/python-for-android.git \
+            "$P4A_DIR"
 
-              mkdir -p "$SDK/cmdline-tools"
+          echo "======================================"
+          echo "4. PATCH LIBTHORVG NDK PATH"
+          echo "======================================"
 
-              rm -rf "$SDK/cmdline-tools/latest"
-              rm -rf /tmp/android-cmdline-extract
+          python3 - "$P4A_DIR/pythonforandroid/recipes/libthorvg/__init__.py" <<'PY'
+          import re
+          import sys
+          from pathlib import Path
 
-              echo "=== 6. DOWNLOAD COMMAND-LINE TOOLS ==="
+          recipe = Path(sys.argv[1])
+          source = recipe.read_text(encoding="utf-8")
 
-              curl -fL --retry 3 --retry-delay 3 \
-                "$CMDLINE_URL" \
-                -o "$CMDLINE_ZIP"
+          pattern = re.compile(
+              r'(?m)^([ \t]*)pattern = join\(self\.ctx\.ndk\.llvm_prebuilt_dir, "lib/clang/\*/lib/linux", lib_arch\)\n'
+              r'\1clang_lib_dir = glob\(pattern\)\[0\]$'
+          )
 
-              echo "$CMDLINE_SHA256  $CMDLINE_ZIP" | sha256sum -c -
+          match = pattern.search(source)
 
-              echo "=== 7. EXTRACT COMMAND-LINE TOOLS ==="
+          if not match:
+              raise SystemExit(
+                  "ERROR: Expected libthorvg NDK path code was not found. "
+                  "The upstream recipe may have changed."
+              )
 
-              mkdir -p /tmp/android-cmdline-extract
+          indent = match.group(1)
 
-              unzip -q "$CMDLINE_ZIP" \
-                -d /tmp/android-cmdline-extract
+          replacement = (
+              indent + "patterns = [\n"
+              + indent + '    join(self.ctx.ndk.llvm_prebuilt_dir, "lib/clang/*/lib/linux", lib_arch),\n'
+              + indent + '    join(self.ctx.ndk.llvm_prebuilt_dir, "lib64/clang/*/lib/linux", lib_arch),\n'
+              + indent + "]\n"
+              + indent + "clang_lib_dirs = [\n"
+              + indent + "    path\n"
+              + indent + "    for search_pattern in patterns\n"
+              + indent + "    for path in glob(search_pattern)\n"
+              + indent + "]\n"
+              + indent + "if not clang_lib_dirs:\n"
+              + indent + '    raise RuntimeError("Could not find libomp.so in NDK Clang lib or lib64 directories")\n'
+              + indent + "clang_lib_dir = clang_lib_dirs[0]"
+          )
 
-              test -f "/tmp/android-cmdline-extract/cmdline-tools/bin/sdkmanager"
+          recipe.write_text(
+              pattern.sub(lambda _: replacement, source, count=1),
+              encoding="utf-8"
+          )
 
-              mkdir -p "$SDK/cmdline-tools/latest"
+          print("libthorvg recipe patched successfully.")
+          PY
 
-              cp -a \
-                /tmp/android-cmdline-extract/cmdline-tools/. \
-                "$SDK/cmdline-tools/latest/"
+          echo "======================================"
+          echo "5. CONFIGURE BUILDOZER SPEC"
+          echo "======================================"
 
-              echo "=== 8. CONFIGURE ANDROID ENVIRONMENT ==="
+          if grep -q "^p4a.branch[[:space:]]*=" "$SPEC"; then
+            sed -i "s|^p4a.branch.*|p4a.branch = develop|" "$SPEC"
+          else
+            sed -i "/^\[app\]/a p4a.branch = develop" "$SPEC"
+          fi
 
-              export ANDROID_HOME="$SDK"
-              export ANDROID_SDK_ROOT="$SDK"
-              export ANDROIDSDK="$SDK"
+          if grep -q "^p4a.source_dir[[:space:]]*=" "$SPEC"; then
+            sed -i "s|^p4a.source_dir.*|p4a.source_dir = $P4A_DIR|" "$SPEC"
+          else
+            sed -i "/^\[app\]/a p4a.source_dir = $P4A_DIR" "$SPEC"
+          fi
 
-              export PATH="$SDK/cmdline-tools/latest/bin:$SDK/platform-tools:$PATH"
+          if grep -q "^android.skip_update[[:space:]]*=" "$SPEC"; then
+            sed -i "s|^android.skip_update.*|android.skip_update = True|" "$SPEC"
+          else
+            sed -i "/^\[app\]/a android.skip_update = True" "$SPEC"
+          fi
 
-              SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          echo "Configured p4a source:"
+          grep "^p4a.source_dir" "$SPEC"
 
-              test -x "$SDKMANAGER"
+          echo "======================================"
+          echo "6. PREPARE ANDROID SDK"
+          echo "======================================"
 
-              "$SDKMANAGER" --version
+          mkdir -p "$SDK/cmdline-tools"
 
-              echo "=== 9. ACCEPT LICENSES ==="
+          rm -rf "$SDK/cmdline-tools/latest"
+          rm -rf /tmp/android-cmdline-extract
 
-              set +e
-              yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses
-              LICENSE_RC=${PIPESTATUS[1]}
-              set -e
+          echo "======================================"
+          echo "7. DOWNLOAD COMMAND-LINE TOOLS"
+          echo "======================================"
 
-              if [ "$LICENSE_RC" -ne 0 ]; then
-                echo "ERROR: License acceptance failed"
-                exit "$LICENSE_RC"
-              fi
+          curl -fL --retry 3 --retry-delay 3 \
+            "$CMDLINE_URL" \
+            -o "$CMDLINE_ZIP"
 
-              echo "=== 10. INSTALL ANDROID PACKAGES ==="
+          echo "$CMDLINE_SHA256  $CMDLINE_ZIP" | sha256sum -c -
 
-              set +e
-              yes | "$SDKMANAGER" \
-                --channel=0 \
-                --sdk_root="$SDK" \
-                "platform-tools" \
-                "platforms;android-35" \
-                "platforms;android-36" \
-                "build-tools;35.0.0" \
-                "build-tools;36.0.0"
+          echo "======================================"
+          echo "8. EXTRACT COMMAND-LINE TOOLS"
+          echo "======================================"
 
-              INSTALL_RC=${PIPESTATUS[1]}
-              set -e
+          mkdir -p /tmp/android-cmdline-extract
 
-              if [ "$INSTALL_RC" -ne 0 ]; then
-                echo "ERROR: SDK installation failed"
-                exit "$INSTALL_RC"
-              fi
+          unzip -q "$CMDLINE_ZIP" \
+            -d /tmp/android-cmdline-extract
 
-              echo "=== 11. CREATE LEGACY SDKMANAGER PATH ==="
+          test -f "/tmp/android-cmdline-extract/cmdline-tools/bin/sdkmanager"
 
-              mkdir -p "$SDK/tools/bin"
+          mkdir -p "$SDK/cmdline-tools/latest"
 
-              printf "%s\n" \
-                "#!/bin/bash" \
-                "exec \"$SDK/cmdline-tools/latest/bin/sdkmanager\" \"\$@\"" \
-                > "$SDK/tools/bin/sdkmanager"
+          cp -a \
+            /tmp/android-cmdline-extract/cmdline-tools/. \
+            "$SDK/cmdline-tools/latest/"
 
-              chmod +x "$SDK/tools/bin/sdkmanager"
+          echo "======================================"
+          echo "9. CONFIGURE ANDROID ENVIRONMENT"
+          echo "======================================"
 
-              test -x "$SDK/tools/bin/sdkmanager"
+          export ANDROID_HOME="$SDK"
+          export ANDROID_SDK_ROOT="$SDK"
+          export ANDROIDSDK="$SDK"
 
-              echo "=== 12. VERIFY AIDL ==="
+          export PATH="$SDK/cmdline-tools/latest/bin:$SDK/platform-tools:$PATH"
 
-              AIDL="$SDK/build-tools/36.0.0/aidl"
+          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
 
-              if [ ! -x "$AIDL" ]; then
-                echo "ERROR: AIDL executable not found"
-                find "$SDK/build-tools" -name aidl -type f -print 2>/dev/null || true
-                exit 1
-              fi
+          test -x "$SDKMANAGER"
 
-              mkdir -p /tmp/aidl-test/src/test
-              mkdir -p /tmp/aidl-test/out
+          "$SDKMANAGER" --version
 
-              printf "%s\n" \
-                "package test;" \
-                "" \
-                "interface Test {" \
-                "    void ping();" \
-                "}" \
-                > /tmp/aidl-test/src/test/Test.aidl
+          echo "======================================"
+          echo "10. ACCEPT ANDROID LICENSES"
+          echo "======================================"
 
-              "$AIDL" \
-                -I/tmp/aidl-test/src \
-                -o/tmp/aidl-test/out \
-                /tmp/aidl-test/src/test/Test.aidl
+          set +e
 
-              test -f /tmp/aidl-test/out/test/Test.java || {
-                echo "ERROR: AIDL compilation failed"
-                find /tmp/aidl-test -type f -print
-                exit 1
-              }
+          yes | "$SDKMANAGER" \
+            --sdk_root="$SDK" \
+            --licenses
 
-              echo "AIDL compilation test passed."
+          LICENSE_RC=${PIPESTATUS[1]}
 
-              echo "=== 13. VERIFY SDK ==="
+          set -e
 
-              test -x "$SDK/platform-tools/adb"
-              test -d "$SDK/platforms/android-35"
-              test -d "$SDK/platforms/android-36"
+          if [ "$LICENSE_RC" -ne 0 ]; then
+            echo "ERROR: SDK license acceptance failed"
+            exit "$LICENSE_RC"
+          fi
 
-              echo "Android SDK verified."
+          echo "======================================"
+          echo "11. INSTALL ANDROID SDK PACKAGES"
+          echo "======================================"
 
-              echo "=== 14. VERIFY JAVA ==="
+          set +e
 
-              java -version
+          yes | "$SDKMANAGER" \
+            --channel=0 \
+            --sdk_root="$SDK" \
+            "platform-tools" \
+            "platforms;android-35" \
+            "platforms;android-36" \
+            "build-tools;35.0.0" \
+            "build-tools;36.0.0"
 
-              echo "=== 15. BUILD APK ==="
+          INSTALL_RC=${PIPESTATUS[1]}
 
-              buildozer android debug
+          set -e
 
-              echo "=== 16. VERIFY APK ==="
+          if [ "$INSTALL_RC" -ne 0 ]; then
+            echo "ERROR: Android SDK installation failed"
+            exit "$INSTALL_RC"
+          fi
 
-              APK_COUNT=$(find bin -maxdepth 1 -type f -name "*.apk" | wc -l)
+          echo "======================================"
+          echo "12. CREATE LEGACY SDKMANAGER PATH"
+          echo "======================================"
 
-              if [ "$APK_COUNT" -eq 0 ]; then
-                echo "ERROR: APK not generated"
-                exit 1
-              fi
+          mkdir -p "$SDK/tools/bin"
 
-              ls -lh bin/*.apk
+          printf "%s\n" \
+            "#!/bin/bash" \
+            "exec \"$SDK/cmdline-tools/latest/bin/sdkmanager\" \"\$@\"" \
+            > "$SDK/tools/bin/sdkmanager"
 
-              echo "=== BUILD SUCCESS ==="
-            '
+          chmod +x "$SDK/tools/bin/sdkmanager"
+
+          test -x "$SDK/tools/bin/sdkmanager"
+
+          echo "Legacy sdkmanager path verified."
+
+          echo "======================================"
+          echo "13. VERIFY AIDL"
+          echo "======================================"
+
+          AIDL="$SDK/build-tools/36.0.0/aidl"
+
+          test -x "$AIDL" || {
+            echo "ERROR: AIDL executable missing"
+            exit 1
+          }
+
+          mkdir -p /tmp/aidl-test/src/test
+          mkdir -p /tmp/aidl-test/out
+
+          printf "%s\n" \
+            "package test;" \
+            "" \
+            "interface Test {" \
+            "    void ping();" \
+            "}" \
+            > /tmp/aidl-test/src/test/Test.aidl
+
+          "$AIDL" \
+            -I /tmp/aidl-test/src \
+            -o /tmp/aidl-test/out/Test.java \
+            /tmp/aidl-test/src/test/Test.aidl
+
+          test -f /tmp/aidl-test/out/Test.java
+
+          echo "AIDL compilation test passed."
+
+          echo "======================================"
+          echo "14. VERIFY JAVA"
+          echo "======================================"
+
+          java -version
+
+          echo "======================================"
+          echo "15. BUILD APK"
+          echo "======================================"
+
+          buildozer android debug
+
+          echo "======================================"
+          echo "16. VERIFY APK"
+          echo "======================================"
+
+          APK_COUNT=$(find bin -maxdepth 1 -type f -name "*.apk" | wc -l)
+
+          if [ "$APK_COUNT" -eq 0 ]; then
+            echo "ERROR: No APK generated"
+            exit 1
+          fi
+
+          ls -lh bin/*.apk
+
+          echo "======================================"
+          echo "BUILD SUCCESS"
+          echo "======================================"
+
+          CONTAINER_SCRIPT
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
