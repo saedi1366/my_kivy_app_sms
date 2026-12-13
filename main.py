@@ -1189,7 +1189,7 @@ class SmsApp(App):
             request_permissions(required, self.permission_result)
         except Exception as exc: self.set_status("خطای درخواست مجوز: " + str(exc))
 
-        def request_default_sms_role(self):
+    def request_default_sms_role(self):
         """درخواست از سیستم برای تنظیم این برنامه به عنوان پیامک پیش‌فرض"""
         if platform != "android":
             self.set_status("این قابلیت فقط در اندروید فعال است.")
