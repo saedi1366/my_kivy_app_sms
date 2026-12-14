@@ -433,6 +433,28 @@ class SettingsScreen(Screen): pass
 class SpamScreen(Screen): pass
 
 class SmsApp(App):
+    def start_java_sms_bridge(self):
+        """خواندن پیامک‌هایی که SmsReceiver جاوا در SharedPreferences ذخیره کرده"""
+        try:
+            from jnius import autoclass
+            PythonActivity = autoclass('org.kivy.android.PythonActivity')
+            activity = PythonActivity.mActivity
+            prefs = activity.getSharedPreferences("sms_bridge", 0)  # MODE_PRIVATE = 0
+            pending = prefs.getString("pending", "")
+            if not pending:
+                return
+            prefs.edit().putString("pending", "").apply()
+            for line in pending.split("\n"):
+                if not line.strip():
+                    continue
+                parts = line.split("|||")
+                if len(parts) < 3:
+                    continue
+                sender, ts, body = parts[0], int(parts[1]), parts[2]
+                parsed = [(sender, body, ts)]
+                Clock.schedule_once(lambda dt, items=parsed: self._handle_incoming_sms(items), 0)
+        except Exception as e:
+            print("Java bridge read error:", e)
     def build(self):
         self.title = "پیام‌رسان"
         Window.clearcolor = BG
@@ -842,6 +864,7 @@ class SmsApp(App):
                 items.append(m)
                 
         items.sort(key=lambda x: safe_timestamp(x.get("time", 0)))
+
         
         if not items:
             self.chat_messages.add_widget(EmptyState("شروع گفتگو", "اولین پیام این گفتگو را بنویسید.", size_hint_y=None, height=dp(220)))
@@ -1317,6 +1340,7 @@ class SmsApp(App):
         threading.Thread(target=self.load_sms_android, daemon=True).start()
         
         Clock.schedule_once(lambda dt: self.start_receiver(), 2.0)
+        Clock.schedule_once(lambda dt: self.start_java_sms_bridge(), 3.0)
 
     def start_receiver(self):
         if not ANDROID_READY or self.receiver_started: return
@@ -1457,8 +1481,8 @@ class SmsApp(App):
     def on_resume(self):
         if platform == "android" and self.permission_ready:
             self.start_receiver()
+            Clock.schedule_once(lambda dt: self.start_java_sms_bridge(), 0.5)
             Clock.schedule_once(lambda dt: self.load_sms_android(), 0.3)
-
     def on_stop(self):
         self.stop_receiver()
         try:
