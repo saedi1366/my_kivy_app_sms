@@ -77,6 +77,13 @@ jobs:
             unzip \
             ca-certificates \
             git
+            
+          echo "======================================"
+          echo "2.5. INSTALL RUST (for cryptography)"
+          echo "======================================"
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+          export PATH="$HOME/.cargo/bin:$PATH"
+            
 
           echo "======================================"
           echo "3. PREPARE PYTHON-FOR-ANDROID"
