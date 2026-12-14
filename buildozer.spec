@@ -4,6 +4,9 @@ title = پیام‌رسان
 package.name = smsmessenger
 package.domain = ir.mostafa
 
+android.manifest_file = AndroidManifest.tmpl.xml
+android.add_src = java_src
+
 source.dir = .
 source.include_exts = py,png,jpg,jpeg,kv,atlas,ttf,json
 
