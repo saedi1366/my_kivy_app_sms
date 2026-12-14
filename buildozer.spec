@@ -9,7 +9,7 @@ source.include_exts = py,png,jpg,jpeg,kv,atlas,ttf,json
 
 version = 2.0
 
-requirements = python3==3.10.14,hostpython3==3.10.14,kivy==2.3.0,arabic-reshaper,python-bidi
+requirements = python3==3.10.14,hostpython3==3.10.14,kivy==2.3.0,arabic-reshaper,python-bidi,cryptography
 orientation = portrait
 fullscreen = 0
 
