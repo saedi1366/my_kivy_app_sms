@@ -351,14 +351,25 @@ class ModernActionButton(Label):
         if self.collide_point(*touch.pos):
             self._pressed = True
             self.bg_color.rgba = self.down_color
+            try:
+                touch.grab(self)
+            except Exception:
+                pass
             return True
         return super().on_touch_down(touch)
 
     def on_touch_up(self, touch):
-        if self._pressed:
+        grabbed = getattr(touch, "grab_current", None) is self
+        if self._pressed and (grabbed or self.collide_point(*touch.pos)):
             self._pressed = False
             self.bg_color.rgba = self.normal_color
-            if self.collide_point(*touch.pos): self.dispatch("on_release")
+            if grabbed:
+                try:
+                    touch.ungrab(self)
+                except Exception:
+                    pass
+            if self.collide_point(*touch.pos):
+                self.dispatch("on_release")
             return True
         return super().on_touch_up(touch)
 
@@ -867,7 +878,9 @@ class SmsApp(App):
             bubble.add_widget(time_label)
             
             def adjust_bubble_height(instance, value, b=bubble, r=row, bl=body_label, tl=time_label):
-                total_height = bl.texture_size[1] + tl.height + dp(12)
+                # The label itself must grow as well; otherwise long text is clipped.
+                bl.height = max(dp(18), bl.texture_size[1] + dp(4))
+                total_height = bl.height + tl.height + dp(12)
                 b.height = total_height
                 r.height = total_height + dp(4)
             
@@ -981,7 +994,8 @@ class SmsApp(App):
             if not number or not message: self.set_status("شماره یا متن خالی است."); return
             if platform != "android" or not ANDROID_READY: self.set_status("ارسال فقط در اندروید فعال است."); return
             number_canon = canonical_phone(number)
-            if not number_canon or len(re.sub(r"\D", "", number_canon)) < 3:
+            digit_count = len(re.sub(r"\D", "", number_canon))
+            if not number_canon or not 7 <= digit_count <= 15:
                 self.set_status("شماره مقصد معتبر نیست.")
                 return
             new_item = {"sender": number_canon, "body": message, "time": int(time.time() * 1000), "type": "sent", "forwarded": True}
@@ -998,7 +1012,7 @@ class SmsApp(App):
                 parts = manager.divideMessage(message)
                 if parts is not None and parts.size() > 1: manager.sendMultipartTextMessage(number, None, parts, None, None)
                 else: manager.sendTextMessage(number, None, message, None, None)
-                popup.dismiss(); self.set_status("پیام ارسال شد.")
+                popup.dismiss(); self.set_status("درخواست ارسال پیامک ثبت شد؛ تحویل نهایی ممکن است کمی زمان ببرد.")
             except Exception as exc:
                 with _DATA_LOCK:
                     try: MESSAGES.remove(new_item)
@@ -1115,7 +1129,8 @@ class SmsApp(App):
         if platform != "android" or not ANDROID_READY: self.set_status("ارسال پیامک فقط در نسخه اندروید فعال است."); return
         
         number = canonical_phone(raw_number)
-        if not number or len(re.sub(r"\D", "", number)) < 3:
+        digit_count = len(re.sub(r"\D", "", number))
+        if not number or not 7 <= digit_count <= 15:
             self.set_status("شماره گیرنده معتبر نیست.")
             self.chat_recipient.focus = True
             return
@@ -1138,7 +1153,7 @@ class SmsApp(App):
             self.recipient_bar.height = 0; self.chat_title.text = fa(self.current_name)
             self.chat_recipient.text = ""
             self.chat_input.text = ""; self.chat_input.hint_text = fa("نوشتن پیام…")
-            self.refresh_chat_messages(); self.set_status("پیام ارسال شد.")
+            self.refresh_chat_messages(); self.set_status("درخواست ارسال پیامک ثبت شد؛ تحویل نهایی ممکن است کمی زمان ببرد.")
         except Exception as exc:
             with _DATA_LOCK:
                 try: MESSAGES.remove(new_item)
@@ -1184,7 +1199,7 @@ class SmsApp(App):
             Uri = autoclass("android.net.Uri")
             uri = Uri.parse("content://sms")
             resolver = mActivity.getContentResolver()
-            cursor = resolver.query(uri, ["address", "body", "date", "type"], None, None, "date DESC LIMIT 500")
+            cursor = resolver.query(uri, ["address", "body", "date", "type"], None, None, "date DESC")
             with _DATA_LOCK:
                 existing_messages = list(MESSAGES)
                 initial_ids = {message_id(x) for x in existing_messages}
@@ -1198,7 +1213,9 @@ class SmsApp(App):
             if cursor:
                 address_col = cursor.getColumnIndex("address"); body_col = cursor.getColumnIndex("body")
                 date_col = cursor.getColumnIndex("date"); type_col = cursor.getColumnIndex("type")
-                while cursor.moveToNext():
+                rows_read = 0
+                while rows_read < 500 and cursor.moveToNext():
+                    rows_read += 1
                     address_raw = cursor.getString(address_col); body_raw = cursor.getString(body_col)
                     date = cursor.getLong(date_col); kind = cursor.getInt(type_col)
                     if address_raw is None or body_raw is None: continue
@@ -1279,11 +1296,13 @@ class SmsApp(App):
             self.set_status("خطا در درخواست پیامک پیش‌فرض: " + str(exc))
 
     def permission_result(self, permissions, grants):
-        try: grant_list = list(grants)
-        except Exception: grant_list = []
-        if not grant_list and grants:
-            try: grant_list = [grants.get(p, False) for p in permissions]
-            except Exception: grant_list = []
+        if isinstance(grants, dict):
+            grant_list = [grants.get(p, grants.get(str(p), False)) for p in permissions]
+        else:
+            try:
+                grant_list = list(grants)
+            except Exception:
+                grant_list = []
         if len(grant_list) < len(permissions): grant_list = list(grant_list) + [False] * (len(permissions) - len(grant_list))
         
         critical = {Permission.READ_SMS, Permission.RECEIVE_SMS, Permission.SEND_SMS}
@@ -1331,54 +1350,108 @@ class SmsApp(App):
             except Exception:
                 try: pdu_list = list(pdus)
                 except Exception: pdu_list = []
-            parsed = []
+            parsed_parts = []
             for pdu in pdu_list:
                 try:
-                    try: sms = SmsMessage.createFromPdu(pdu, fmt) if fmt else SmsMessage.createFromPdu(pdu)
-                    except Exception: sms = SmsMessage.createFromPdu(pdu)
+                    try:
+                        sms = SmsMessage.createFromPdu(pdu, fmt) if fmt else SmsMessage.createFromPdu(pdu)
+                    except Exception:
+                        sms = SmsMessage.createFromPdu(pdu)
                     body = str(sms.getMessageBody() or "").strip()
                     sender = str(sms.getOriginatingAddress() or "ناشناس").strip()
-                    if not body: continue
+                    if not body:
+                        continue
                     timestamp = int(sms.getTimestampMillis())
-                    parsed.append((sender, body, timestamp))
-                except Exception as exc: print("SMS PDU parse error:", exc)
-            if parsed: Clock.schedule_once(lambda dt, items=parsed: self._handle_incoming_sms(items), 0)
+                    parsed_parts.append((sender, body, timestamp))
+                except Exception as exc:
+                    print("SMS PDU parse error:", exc)
+
+            # Multipart SMS messages arrive as multiple PDUs. Join matching parts.
+            grouped = {}
+            order = []
+            for sender, body, timestamp in parsed_parts:
+                key = (sender, timestamp)
+                if key not in grouped:
+                    grouped[key] = []
+                    order.append(key)
+                grouped[key].append(body)
+            parsed = [(sender, "".join(grouped[(sender, timestamp)]), timestamp)
+                      for sender, timestamp in order]
+            if parsed:
+                Clock.schedule_once(lambda dt, items=parsed: self._handle_incoming_sms(items), 0)
         except Exception as exc: print("SMS receiver error:", exc)
 
     def _handle_incoming_sms(self, parsed_items):
         # SMS Flood Protection
         now = time.time()
         self.sms_timestamps = [t for t in self.sms_timestamps if now - t < 60]
-        if len(self.sms_timestamps) + len(parsed_items) > 30:
-            self.set_status("هشدار: حجم غیرعادی پیامک! عملیات محدود شد.")
-            return
-        self.sms_timestamps.extend([now] * len(parsed_items))
+        current_count = len(self.sms_timestamps)
+        incoming_count = len(parsed_items)
+        flood_detected = (current_count + incoming_count) > 30
+        self.sms_timestamps.extend([now] * incoming_count)
+
+        # در حالت سیل، سقف ذخیره‌سازی را محدود کن تا حافظه پر نشود
+        max_store_in_flood = 50
+        if flood_detected:
+            self.set_status("هشدار: حجم غیرعادی پیامک! پردازش محدود شد.")
 
         with _DATA_LOCK:
             keywords_lower = [str(w).lower() for w in SPAM_KEYWORDS if w]
             existing_ids = set(message_id(existing) for existing in MESSAGES)
-            changed = False; any_spam = False
+            changed = False
+            any_spam = False
+            stored_in_this_batch = 0
+
             for sender, body, timestamp in parsed_items:
                 spam = is_spam_body(body, keywords_lower)
-                if spam: any_spam = True
+
+                # در حالت سیل، پیام‌های تبلیغاتی را ذخیره نکن (فقط در صندوق تبلیغات نمی‌روند)
+                if flood_detected and spam:
+                    continue
+
+                # در حالت سیل، حداکثر تعداد مشخصی پیام عادی ذخیره شود
+                if flood_detected and stored_in_this_batch >= max_store_in_flood:
+                    continue
+
+                if spam:
+                    any_spam = True
                 canon_sender = canonical_phone(sender) or sender
-                new_message = {"sender": canon_sender, "body": body, "time": timestamp, "type": "received", "spam": spam}
+                new_message = {
+                    "sender": canon_sender,
+                    "body": body,
+                    "time": timestamp,
+                    "type": "received",
+                    "spam": spam,
+                }
                 new_id = message_id(new_message)
-                if new_id in existing_ids or new_id in DELETED_SPAM_IDS: continue
-                MESSAGES.append(new_message); existing_ids.add(new_id); changed = True
-            if not changed: return
-        if not save_data(): self.set_status("ذخیره پیامک جدید ناموفق بود."); return
+                if new_id in existing_ids or new_id in DELETED_SPAM_IDS:
+                    continue
+                MESSAGES.append(new_message)
+                existing_ids.add(new_id)
+                changed = True
+                stored_in_this_batch += 1
+
+            if not changed:
+                return
+
+        if not save_data():
+            self.set_status("ذخیره پیامک جدید ناموفق بود.")
+            return
+
         if any_spam:
             self.set_status("یک پیام تبلیغاتی در بخش پیام‌های فیلترشده ذخیره شد.")
-            if self.screen_manager.current == "spam": self.refresh_spam_view()
+            if self.screen_manager.current == "spam":
+                self.refresh_spam_view()
         else:
             self.refresh_conversations()
             if self.screen_manager.current == "chat":
                 for sender, _, _ in parsed_items:
-                    if canonical_phone(sender) == canonical_phone(self.current_number): self.refresh_chat_messages(); break
-
+                    if canonical_phone(sender) == canonical_phone(self.current_number):
+                        self.refresh_chat_messages()
+                        break
     def on_pause(self):
-        self.stop_receiver()
+        # Keep the receiver registered while the process remains alive.
+        # It is still stopped cleanly from on_stop().
         return True
 
     def on_resume(self):
