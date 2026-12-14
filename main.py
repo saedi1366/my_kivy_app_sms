@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""SmsMessenger - Kivy Android SMS client (Secure & Smart Version)."""
+"""SmsMessenger - Kivy Android SMS client (Stable & Fast Version)."""
 
 import os
 import json
@@ -9,9 +9,6 @@ import functools
 import threading
 import traceback
 import hashlib
-import base64
-import secrets
-import urllib.parse
 from datetime import datetime
 
 from kivy.app import App
@@ -28,22 +25,6 @@ from kivy.uix.scrollview import ScrollView
 from kivy.uix.screenmanager import ScreenManager, Screen, SlideTransition
 from kivy.uix.widget import Widget
 from kivy.uix.popup import Popup
-
-# --- Encryption Imports ---
-try:
-    from cryptography.fernet import Fernet
-    ENCRYPTION_AVAILABLE = True
-except ImportError:
-    ENCRYPTION_AVAILABLE = False
-
-# --- Android SMS Role Declaration ---
-if platform == "android":
-    try:
-        from jnius import autoclass
-        RoleManager = autoclass('android.app.role.RoleManager')
-        PythonActivity = autoclass('org.kivy.android.PythonActivity')
-    except Exception as e:
-        print("RoleManager import error:", e)
 
 # -------------------- Fix Kivy ActionButton Bug --------------------
 try:
@@ -94,31 +75,8 @@ DEFAULT_KEYWORDS = [
     "هدیه", "جشنواره", "برنده", "قرعه‌کشی", "شارژ رایگان",
     "اینترنت رایگان", "وام", "سود", "سرمایه‌گذاری", "ثبت‌نام", "فرصت شغلی"
 ]
-
-# -------------------- Threat Detector (URL Analyzer) --------------------
-class ThreatDetector:
-    def __init__(self):
-        self.suspicious_tlds = ['.xyz', '.top', '.club', '.ru', '.cn', '.tk', '.ml', '.ga', '.cf']
-        self.phishing_keywords = ['bank', 'verify', 'login', 'password', 'account', 'update', 'security', 'alert', 'pay', 'wallet']
-
-    def check_url(self, text):
-        urls = re.findall(r'(https?://[^\s]+)', text)
-        alerts = []
-        for url in urls:
-            try:
-                parsed = urllib.parse.urlparse(url)
-                domain = parsed.netloc.lower()
-                if any(domain.endswith(tld) for tld in self.suspicious_tlds):
-                    alerts.append(f"لینک مشکوک (دامنه پرخطر): {domain}")
-                if re.match(r'^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$', domain):
-                    alerts.append(f"لینک مشکوک (IP مستقیم): {domain}")
-                if any(k in url.lower() for k in self.phishing_keywords):
-                    alerts.append(f"لینک مشکوک (کلمات فیشینگ): {url}")
-            except Exception:
-                pass
-        return alerts
-
-THREAT = ThreatDetector()
+DEFAULT_PASSWORD = "1234"
+APP_PASSWORD = DEFAULT_PASSWORD
 
 # -------------------- Storage --------------------
 def app_data_dir():
@@ -131,7 +89,7 @@ def app_data_dir():
     return BASE_DIR
 
 DATA_DIR = app_data_dir()
-DATA_FILE = os.path.join(DATA_DIR, "sms_data_secure.enc")
+DATA_FILE = os.path.join(DATA_DIR, "sms_data.json")
 
 SPAM_KEYWORDS = list(DEFAULT_KEYWORDS)
 MESSAGES = []
@@ -141,172 +99,7 @@ DELETED_SPAM_IDS = set()
 
 _DATA_LOCK = threading.RLock()
 
-# -------------------- Security Manager --------------------
-class SecurityManager:
-    def __init__(self):
-        self.password_hash = None
-        self.salt = None
-        self.failed_attempts = 0
-        self.lockout_until = 0
-        self.security_log = []
-        self.key = None
-        self.fernet = None
-
-    def _generate_key(self):
-        if not ENCRYPTION_AVAILABLE: return None
-        try:
-            base_key = hashlib.sha256(b"ir.mostafa.smsmessenger_secure_key_v1").digest()
-            self.key = base64.urlsafe_b64encode(base_key)
-            self.fernet = Fernet(self.key)
-            return True
-        except Exception as e:
-            print("Encryption key error:", e)
-            return False
-
-    def initialize(self, stored_hash, stored_salt):
-        self._generate_key()
-        if stored_hash and stored_salt:
-            self.password_hash = stored_hash
-            self.salt = stored_salt
-        else:
-            self.password_hash = None
-            self.salt = None
-
-    def set_password(self, password):
-        self.salt = secrets.token_hex(16)
-        self.password_hash = self._hash_password(password, self.salt)
-        self.failed_attempts = 0
-        self.lockout_until = 0
-        self.log_event("PASSWORD_CHANGED", "رمز عبور جدید تنظیم شد.")
-        return True
-
-    def _hash_password(self, password, salt):
-        return hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), salt.encode('utf-8'), 100000).hex()
-
-    def verify_password(self, password):
-        now = time.time()
-        if now < self.lockout_until:
-            remaining = int(self.lockout_until - now)
-            return False, f"لطفاً {remaining} ثانیه دیگر تلاش کنید."
-
-        if not self.password_hash or not self.salt:
-            return False, "رمز عبور تنظیم نشده است."
-
-        if self._hash_password(password, self.salt) == self.password_hash:
-            self.failed_attempts = 0
-            self.log_event("LOGIN_SUCCESS", "ورود موفق.")
-            return True, "خوش آمدید."
-        else:
-            self.failed_attempts += 1
-            self.log_event("LOGIN_FAILED", f"تلاش ناموفق ({self.failed_attempts}).")
-            if self.failed_attempts >= 5:
-                self.lockout_until = now + 60
-                self.failed_attempts = 0
-                self.log_event("LOCKOUT", "قفل موقت به دلیل تلاش‌های مکرر.")
-                return False, "تلاش‌های زیاد! ۱ دقیقه صبر کنید."
-            return False, f"رمز اشتباه است. ({5 - self.failed_attempts} تلاش باقی مانده)"
-
-    def log_event(self, event_type, detail):
-        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        self.security_log.append({"time": timestamp, "type": event_type, "detail": detail})
-        if len(self.security_log) > 50: self.security_log.pop(0)
-
-    def encrypt_data(self, data_dict):
-        if not self.fernet: return None
-        json_str = json.dumps(data_dict, ensure_ascii=False)
-        return self.fernet.encrypt(json_str.encode('utf-8'))
-
-    def decrypt_data(self, encrypted_bytes):
-        if not self.fernet: return None
-        try:
-            decrypted = self.fernet.decrypt(encrypted_bytes)
-            return json.loads(decrypted.decode('utf-8'))
-        except Exception:
-            return None
-
-SECURITY = SecurityManager()
-
-# -------------------- Storage load/save --------------------
-def load_data():
-    global SPAM_KEYWORDS, MESSAGES, BLOCKED_NUMBERS, DELETED_SPAM_IDS
-    try:
-        stored_hash = None
-        stored_salt = None
-        
-        if os.path.isfile(DATA_FILE):
-            with open(DATA_FILE, "rb") as f:
-                encrypted_bytes = f.read()
-            
-            decrypted_json = SECURITY.decrypt_data(encrypted_bytes)
-            if decrypted_json:
-                data = decrypted_json
-                stored_hash = data.get("password_hash")
-                stored_salt = data.get("salt")
-            else:
-                print("Decryption failed or file corrupted.")
-                return
-        
-        SECURITY.initialize(stored_hash, stored_salt)
-
-        if 'data' in locals():
-            keywords = data.get("keywords", list(DEFAULT_KEYWORDS))
-            messages = data.get("messages", [])
-            blocked = data.get("blocked_numbers", [])
-            deleted = data.get("deleted_spam_ids", [])
-        else:
-            return
-            
-        if not isinstance(keywords, list): keywords = list(DEFAULT_KEYWORDS)
-        if not isinstance(messages, list): messages = []
-        if not isinstance(blocked, list): blocked = []
-        if not isinstance(deleted, list): deleted = []
-        
-        blocked_set = set(canonical_phone(n) for n in blocked if canonical_phone(n))
-        deleted_set = set(d for d in deleted if isinstance(d, str) and d)
-            
-        for msg in messages:
-            if isinstance(msg, dict): msg.pop("_id", None)
-            
-        with _DATA_LOCK:
-            SPAM_KEYWORDS = keywords
-            MESSAGES = messages
-            BLOCKED_NUMBERS = blocked_set
-            DELETED_SPAM_IDS = deleted_set
-
-    except Exception as exc:
-        print("Load error:", exc)
-
-def save_data():
-    temp = DATA_FILE + ".tmp"
-    try:
-        os.makedirs(DATA_DIR, exist_ok=True)
-        with _DATA_LOCK:
-            clean_messages = [{k: v for k, v in msg.items() if k != "_id"} for msg in MESSAGES if isinstance(msg, dict)]
-            payload = {
-                "keywords": list(SPAM_KEYWORDS),
-                "messages": clean_messages,
-                "password_hash": SECURITY.password_hash,
-                "salt": SECURITY.salt,
-                "blocked_numbers": sorted(BLOCKED_NUMBERS),
-                "deleted_spam_ids": sorted(DELETED_SPAM_IDS),
-            }
-            
-            if SECURITY.fernet:
-                encrypted_data = SECURITY.encrypt_data(payload)
-                if not encrypted_data: return False
-                with open(temp, "wb") as file:
-                    file.write(encrypted_data)
-            else:
-                with open(temp, "w", encoding="utf-8") as file:
-                    json.dump(payload, file, ensure_ascii=False, separators=(",", ":"))
-            
-            os.replace(temp, DATA_FILE)
-        return True
-    except Exception as exc:
-        print("Save error:", exc)
-        return False
-
-# -------------------- Utils --------------------
+# -------------------- Caching Helpers (Speed) --------------------
 @functools.lru_cache(maxsize=16384)
 def _normalize_number_cached(number):
     return re.sub(r"[^0-9+]", "", str(number or ""))
@@ -359,6 +152,61 @@ def is_spam_body(body, keywords_lower=None):
     if keywords_lower is None:
         keywords_lower = [str(w).lower() for w in SPAM_KEYWORDS if w]
     return any(w and w in body_lower for w in keywords_lower)
+
+# -------------------- Storage load/save --------------------
+def load_data():
+    global SPAM_KEYWORDS, MESSAGES, APP_PASSWORD, BLOCKED_NUMBERS, DELETED_SPAM_IDS
+    try:
+        if not os.path.isfile(DATA_FILE): return
+        with open(DATA_FILE, "r", encoding="utf-8") as file:
+            data = json.load(file)
+        keywords = data.get("keywords", list(DEFAULT_KEYWORDS))
+        messages = data.get("messages", [])
+        password = data.get("password", DEFAULT_PASSWORD)
+        blocked = data.get("blocked_numbers", [])
+        deleted = data.get("deleted_spam_ids", [])
+        
+        if not isinstance(keywords, list): keywords = list(DEFAULT_KEYWORDS)
+        if not isinstance(messages, list): messages = []
+        if not isinstance(password, str) or not password: password = DEFAULT_PASSWORD
+        if not isinstance(blocked, list): blocked = []
+        if not isinstance(deleted, list): deleted = []
+        
+        blocked_set = set(canonical_phone(n) for n in blocked if canonical_phone(n))
+        deleted_set = set(d for d in deleted if isinstance(d, str) and d)
+            
+        for msg in messages:
+            if isinstance(msg, dict): msg.pop("_id", None)
+            
+        with _DATA_LOCK:
+            SPAM_KEYWORDS = keywords
+            MESSAGES = messages
+            APP_PASSWORD = password
+            BLOCKED_NUMBERS = blocked_set
+            DELETED_SPAM_IDS = deleted_set
+    except Exception as exc:
+        print("Load error:", exc)
+
+def save_data():
+    temp = DATA_FILE + ".tmp"
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        with _DATA_LOCK:
+            clean_messages = [{k: v for k, v in msg.items() if k != "_id"} for msg in MESSAGES if isinstance(msg, dict)]
+            payload = {
+                "keywords": list(SPAM_KEYWORDS),
+                "messages": clean_messages,
+                "password": APP_PASSWORD,
+                "blocked_numbers": sorted(BLOCKED_NUMBERS),
+                "deleted_spam_ids": sorted(DELETED_SPAM_IDS),
+            }
+            with open(temp, "w", encoding="utf-8") as file:
+                json.dump(payload, file, ensure_ascii=False, separators=(",", ":"))
+            os.replace(temp, DATA_FILE)
+        return True
+    except Exception as exc:
+        print("Save error:", exc)
+        return False
 
 # -------------------- Android bridge --------------------
 ANDROID_READY = False
@@ -553,13 +401,10 @@ class ChatScreen(Screen): pass
 class ContactsScreen(Screen): pass
 class SettingsScreen(Screen): pass
 class SpamScreen(Screen): pass
-class SecurityScreen(Screen): pass
-class LoginScreen(Screen): pass
-class SuspiciousScreen(Screen): pass
 
 class SmsApp(App):
     def build(self):
-        self.title = "پیام‌رسان امن"
+        self.title = "پیام‌رسان"
         Window.clearcolor = BG
         try: Window.softinput_mode = "below_target"
         except Exception: pass
@@ -572,27 +417,20 @@ class SmsApp(App):
         self.current_number = ""
         self.current_name = ""
         self.permission_ready = False
-        self.sms_timestamps = [] # For flood detection
+        self.sms_timestamps = []
         
         self.screen_manager = ScreenManager(transition=SlideTransition(duration=0.16))
-        
-        self.login_screen = LoginScreen(name="login")
         self.home = HomeScreen(name="home")
         self.chat = ChatScreen(name="chat")
         self.contacts_screen = ContactsScreen(name="contacts")
         self.settings_screen = SettingsScreen(name="settings")
         self.spam_screen = SpamScreen(name="spam")
-        self.security_screen = SecurityScreen(name="security")
-        self.suspicious_screen = SuspiciousScreen(name="suspicious")
         
-        self.screen_manager.add_widget(self.login_screen)
         self.screen_manager.add_widget(self.home)
         self.screen_manager.add_widget(self.chat)
         self.screen_manager.add_widget(self.contacts_screen)
         self.screen_manager.add_widget(self.settings_screen)
         self.screen_manager.add_widget(self.spam_screen)
-        self.screen_manager.add_widget(self.security_screen)
-        self.screen_manager.add_widget(self.suspicious_screen)
         
         self.spam_selected_ids = set()
         self.spam_selection_mode = False
@@ -603,358 +441,16 @@ class SmsApp(App):
         self._contact_name_cache = {}
         self._build_contact_name_cache()
         
-        self.build_login()
         self.build_home()
         self.build_chat()
         self.build_contacts()
         self.build_settings()
         self.build_spam_screen()
-        self.build_security_screen()
-        self.build_suspicious_screen()
         
         Window.bind(on_request_close=self.on_request_close)
         Window.bind(on_keyboard=self.on_keyboard)
-        
-        if not SECURITY.password_hash:
-            self.screen_manager.current = "login"
-        else:
-            self.screen_manager.current = "login"
-
         Clock.schedule_once(lambda dt: self.refresh_conversations(), 0.1)
         return self.screen_manager
-
-    # --- Login Screen ---
-    def build_login(self):
-        root = BoxLayout(orientation="vertical", padding=dp(24), spacing=dp(14))
-        root.add_widget(Widget(size_hint_y=0.2))
-        root.add_widget(Txt("ورود امن", size=sp(28), bold=True, align="center", size_hint_y=None, height=dp(50)))
-        
-        self.login_status = Txt("", size=sp(12), color=RED, align="center", size_hint_y=None, height=dp(30))
-        root.add_widget(self.login_status)
-        
-        self.login_password = Field("رمز عبور", height=dp(50))
-        self.login_password.password = True
-        root.add_widget(self.login_password)
-        
-        self.login_btn = ModernActionButton("ورود به برنامه", self.attempt_login, primary=True, height=dp(50))
-        root.add_widget(self.login_btn)
-        
-        if not SECURITY.password_hash:
-            self.login_btn.text = fa("تنظیم رمز عبور اولیه")
-            self.login_status.text = fa("برای اولین بار، یک رمز عبور تعیین کنید.")
-            self.login_status.color = MUTED
-        
-        root.add_widget(Widget(size_hint_y=0.5))
-        self.login_screen.add_widget(root)
-
-    def attempt_login(self, *_):
-        if not SECURITY.password_hash:
-            pwd = self.login_password.text.strip()
-            if len(pwd) < 4:
-                self.login_status.text = fa("رمز باید حداقل ۴ کاراکتر باشد.")
-                return
-            SECURITY.set_password(pwd)
-            save_data()
-            self.login_status.text = fa("رمز تنظیم شد. اکنون وارد شوید.")
-            self.login_password.text = ""
-            self.login_btn.text = fa("ورود به برنامه")
-            self.login_status.color = GREEN
-            return
-
-        success, message = SECURITY.verify_password(self.login_password.text.strip())
-        if success:
-            self.settings_unlocked = False
-            self.login_password.text = ""
-            self.screen_manager.current = "home"
-            self.set_status("خوش آمدید.")
-        else:
-            self.login_status.text = fa(message)
-            self.login_password.text = ""
-
-    # --- Suspicious Screen ---
-    def build_suspicious_screen(self):
-        root = BoxLayout(orientation="vertical", padding=[dp(16), dp(12), dp(16), dp(10)], spacing=dp(9))
-        header = BoxLayout(size_hint_y=None, height=dp(48))
-        header.add_widget(Txt("لینک‌ها و پیام‌های مشکوک", size=sp(20), bold=True))
-        header.add_widget(ModernActionButton("بازگشت", lambda *_: self.go("settings"), height=dp(40), size_hint_x=None, width=dp(82)))
-        root.add_widget(header)
-        
-        self.suspicious_status = Txt("", size=sp(11), color=MUTED, size_hint_y=None, height=dp(26))
-        root.add_widget(self.suspicious_status)
-        
-        scroll, self.suspicious_list = self.make_scroll_list()
-        root.add_widget(scroll)
-        self.suspicious_screen.add_widget(root)
-        self.refresh_suspicious_view()
-
-    def refresh_suspicious_view(self):
-        if not hasattr(self, "suspicious_list"): return
-        self.suspicious_list.clear_widgets()
-        suspicious = []
-        with _DATA_LOCK:
-            for item in MESSAGES:
-                body = str(item.get("body", ""))
-                # تشخیص لینک مشکوک
-                alerts = THREAT.check_url(body)
-                if alerts or item.get("spam", False):
-                    suspicious.append((item, alerts))
-        
-        if not suspicious:
-            self.suspicious_status.text = "مورد مشکوکی یافت نشد."
-            self.suspicious_list.add_widget(EmptyState("لیست مشکوک خالی است", "پیام‌ها و لینک‌های مشکوک در اینجا نمایش داده می‌شوند.", size_hint_y=None, height=dp(180)))
-            return
-            
-        self.suspicious_status.text = f"{len(suspicious)} مورد مشکوک"
-        for item, alerts in suspicious:
-            row = RoundedPanel(orientation="vertical", size_hint_y=None, height=dp(100), padding=[dp(12), dp(8)], spacing=dp(4), bg=PALE_BLUE)
-            row.add_widget(Txt("فرستنده: " + str(item.get("sender") or item.get("address", "")), size=sp(12), bold=True, color=PRIMARY))
-            row.add_widget(Txt(str(item.get("body", ""))[:60] + "...", size=sp(11), color=INK))
-            if alerts:
-                row.add_widget(Txt("⚠️ " + alerts[0], size=sp(10), color=RED))
-            else:
-                row.add_widget(Txt("⚠️ کلمات تبلیغاتی", size=sp(10), color=RED))
-            row.bind(on_touch_up=lambda obj, touch, i=item: self.show_full_suspicious_message(obj, touch, i))
-            self.suspicious_list.add_widget(row)
-
-    def show_full_suspicious_message(self, obj, touch, item):
-        if not obj.collide_point(*touch.pos): return False
-        content = BoxLayout(orientation="vertical", spacing=dp(10), padding=dp(12))
-        content.add_widget(Txt("فرستنده: " + str(item.get("sender") or item.get("address", "")), size=sp(12), bold=True, color=PRIMARY))
-        content.add_widget(Txt("زمان: " + format_time(item.get("time", 0)), size=sp(10), color=MUTED))
-        
-        msg_scroll = ScrollView(do_scroll_x=False)
-        msg_label = Txt(str(item.get("body", "")), size=sp(13), color=INK, shorten=False)
-        msg_label.text_size = (Window.width - dp(100), None)
-        msg_label.bind(texture_size=lambda instance, size: setattr(instance, "height", size[1] + dp(10)))
-        msg_scroll.add_widget(msg_label)
-        content.add_widget(msg_scroll)
-        
-        popup = Popup(title="متن کامل پیام مشکوک", content=content, size_hint=(0.9, 0.8))
-        popup.open()
-        return True
-
-    # --- Settings ---
-    def build_settings(self):
-        root = BoxLayout(orientation="vertical", padding=[dp(16), dp(12), dp(16), dp(10)], spacing=dp(9))
-        header = BoxLayout(size_hint_y=None, height=dp(48))
-        header.add_widget(Txt("تنظیمات", size=sp(22), bold=True))
-        header.add_widget(ModernActionButton("بازگشت", lambda *_: self.go("home"), height=dp(40), size_hint_x=None, width=dp(82)))
-        root.add_widget(header)
-        self.settings_content = BoxLayout(orientation="vertical", spacing=dp(9))
-        root.add_widget(self.settings_content)
-        self.settings_screen.add_widget(root)
-        self.refresh_settings_view()
-
-    def refresh_settings_view(self):
-        if not hasattr(self, "settings_content"): return
-        self.settings_content.clear_widgets()
-        self.settings_status = Txt("", size=sp(11), color=GREEN, size_hint_y=None, height=dp(26))
-        self.settings_content.add_widget(self.settings_status)
-        
-        if not self.settings_unlocked:
-            self.settings_content.add_widget(Txt("برای مدیریت تنظیمات، رمز عبور خود را وارد کنید.", size=sp(13), color=MUTED, size_hint_y=None, height=dp(42)))
-            self.password_input = Field("رمز عبور", height=dp(48))
-            self.password_input.password = True
-            self.settings_content.add_widget(self.password_input)
-            self.settings_content.add_widget(ModernActionButton("ورود به تنظیمات", self.unlock_settings, primary=True))
-            self.settings_content.add_widget(Widget())
-            self.settings_content.add_widget(Txt("نسخه ۳٫۱  •  امن", size=sp(10), color=MUTED, align="center", shorten=False, size_hint_y=None, height=dp(28)))
-            return
-            
-        self.settings_content.add_widget(Txt("مدیریت امنیت", size=sp(16), bold=True, size_hint_y=None, height=dp(34)))
-        self.settings_content.add_widget(ModernActionButton("مرکز امنیت", self.open_security_screen, primary=True))
-        self.settings_content.add_widget(ModernActionButton("لینک‌ها و پیام‌های مشکوک", self.open_suspicious_screen))
-        self.settings_content.add_widget(ModernActionButton("تغییر رمز عبور", self.open_change_password))
-        self.settings_content.add_widget(ModernActionButton("تنظیم به عنوان پیامک پیش‌فرض", self.request_default_sms_role, primary=True))
-        
-        self.settings_content.add_widget(Txt("مدیریت کلمات تبلیغاتی", size=sp(16), bold=True, size_hint_y=None, height=dp(34)))
-        self.settings_content.add_widget(ModernActionButton("پیام‌های تبلیغاتی", self.open_spam_screen, primary=True))
-        self.keyword_input = Field("کلمه یا عبارت جدید", height=dp(46))
-        self.settings_content.add_widget(self.keyword_input)
-        self.settings_content.add_widget(ModernActionButton("＋ افزودن کلمه", self.add_keyword, primary=True))
-        scroll, self.keyword_list = self.make_scroll_list()
-        scroll.size_hint_y = 1
-        self.settings_content.add_widget(scroll)
-        
-        self.settings_content.add_widget(ModernActionButton("قفل کردن تنظیمات", self.lock_settings))
-        self.refresh_keywords()
-
-    def open_suspicious_screen(self, *_):
-        self.refresh_suspicious_view()
-        self.go("suspicious")
-
-    def open_security_screen(self, *_):
-        self.refresh_security_view()
-        self.go("security")
-
-    def unlock_settings(self, *_):
-        success, message = SECURITY.verify_password(self.password_input.text)
-        if not success:
-            self.set_status(message)
-            self.password_input.text = ""
-            return
-        self.settings_unlocked = True
-        self.refresh_settings_view()
-
-    def open_change_password(self, *_):
-        content = BoxLayout(orientation="vertical", spacing=dp(10), padding=dp(14))
-        current = Field("رمز فعلی", height=dp(45)); current.password = True
-        new_password = Field("رمز جدید", height=dp(45)); new_password.password = True
-        confirm = Field("تکرار رمز جدید", height=dp(45)); confirm.password = True
-        status = Txt("", size=sp(11), color=RED, size_hint_y=None, height=dp(25))
-        content.add_widget(current); content.add_widget(new_password); content.add_widget(confirm); content.add_widget(status)
-        popup = Popup(title="تغییر رمز عبور", content=content, size_hint=(0.9, None), height=dp(390), auto_dismiss=False)
-
-        def save_new_password(*_):
-            old = current.text.strip(); new = new_password.text.strip(); repeated = confirm.text.strip()
-            success, msg = SECURITY.verify_password(old)
-            if not success: status.text = fa("رمز فعلی اشتباه است."); return
-            if not new: status.text = fa("رمز جدید را وارد کنید."); return
-            if len(new) < 4: status.text = fa("رمز باید حداقل ۴ کاراکتر باشد."); return
-            if new != repeated: status.text = fa("رمزهای جدید مطابقت ندارند."); return
-            
-            SECURITY.set_password(new)
-            if not save_data():
-                status.text = fa("ذخیره رمز ناموفق بود.")
-                return
-            popup.dismiss()
-            self.set_status("رمز عبور با موفقیت تغییر کرد.")
-
-        content.add_widget(ModernActionButton("ذخیره رمز جدید", save_new_password, primary=True))
-        content.add_widget(ModernActionButton("انصراف", lambda *_: popup.dismiss()))
-        popup.open()
-
-    # --- Security Center ---
-    def build_security_screen(self):
-        root = BoxLayout(orientation="vertical", padding=[dp(16), dp(12), dp(16), dp(10)], spacing=dp(9))
-        header = BoxLayout(size_hint_y=None, height=dp(48))
-        header.add_widget(Txt("مرکز امنیت", size=sp(22), bold=True))
-        header.add_widget(ModernActionButton("بازگشت", lambda *_: self.go("settings"), height=dp(40), size_hint_x=None, width=dp(82)))
-        root.add_widget(header)
-        
-        self.security_status_label = Txt("", size=sp(13), color=INK, size_hint_y=None, height=dp(40))
-        root.add_widget(self.security_status_label)
-        
-        status_panel = RoundedPanel(orientation="vertical", size_hint_y=None, height=dp(120), padding=dp(12), spacing=dp(5))
-        status_panel.add_widget(Txt("وضعیت سیستم", size=sp(14), bold=True, color=PRIMARY))
-        self.security_details = Txt("", size=sp(12), color=INK)
-        status_panel.add_widget(self.security_details)
-        root.add_widget(status_panel)
-
-        root.add_widget(Txt("رویدادهای اخیر امنیتی", size=sp(14), bold=True, size_hint_y=None, height=dp(30)))
-        scroll, self.security_log_list = self.make_scroll_list()
-        scroll.size_hint_y = 1
-        root.add_widget(scroll)
-        
-        self.security_screen.add_widget(root)
-        self.refresh_security_view()
-
-    def refresh_security_view(self):
-        if not hasattr(self, "security_details"): return
-        
-        has_encryption = "فعال" if SECURITY.fernet else "غیرفعال (کتابخانه cryptography نصب نیست)"
-        has_password = "تنظیم شده" if SECURITY.password_hash else "تنظیم نشده"
-        
-        self.security_details.text = fa(f"رمزنگاری داده‌ها: {has_encryption}\nرمز عبور: {has_password}\nتعداد رویدادها: {len(SECURITY.security_log)}")
-        
-        self.security_log_list.clear_widgets()
-        for log in reversed(SECURITY.security_log[-20:]):
-            row = RoundedPanel(orientation="vertical", size_hint_y=None, height=dp(50), padding=[dp(10), dp(4)], bg=SURFACE)
-            color = RED if "FAIL" in log['type'] or "LOCK" in log['type'] else MUTED
-            row.add_widget(Txt(f"{log['time']} - {log['type']}", size=sp(11), bold=True, color=color))
-            row.add_widget(Txt(log['detail'], size=sp(11), color=INK))
-            self.security_log_list.add_widget(row)
-
-    # --- Request Default SMS Role ---
-    def request_default_sms_role(self):
-        if platform != "android":
-            self.set_status("این قابلیت فقط در اندروید فعال است.")
-            return
-        
-        try:
-            from jnius import autoclass
-            PythonActivity = autoclass('org.kivy.android.PythonActivity')
-            activity = PythonActivity.mActivity
-            role_manager = activity.getSystemService("role")
-            
-            if role_manager is not None:
-                RoleManager = autoclass('android.app.role.RoleManager')
-                role_name = RoleManager.ROLE_SMS
-                if role_manager.isRoleAvailable(role_name):
-                    intent = role_manager.createRequestRoleIntent(role_name)
-                    activity.startActivityForResult(intent, 1)
-                    self.set_status("در حال باز کردن تنظیمات پیامک پیش‌فرض…")
-                else:
-                    self.set_status("نقش پیامک پیش‌فرض در این دستگاه در دسترس نیست.")
-            else:
-                self.set_status("سیستم از RoleManager پشتیبانی نمی‌کند.")
-        except Exception as exc:
-            print("RoleManager error:", exc)
-            self.set_status("خطا در درخواست پیامک پیش‌فرض: " + str(exc))
-
-    # --- SMS Flood Protection ---
-    def _handle_incoming_sms(self, parsed_items):
-        now = time.time()
-        self.sms_timestamps = [t for t in self.sms_timestamps if now - t < 60]
-        if len(self.sms_timestamps) + len(parsed_items) > 30:
-            SECURITY.log_event("SMS_FLOOD", "تشخیص افزایش غیرعادی پیامک.")
-            self.set_status("هشدار: حجم غیرعادی پیامک! عملیات محدود شد.")
-            return
-            
-        self.sms_timestamps.extend([now] * len(parsed_items))
-
-        with _DATA_LOCK:
-            keywords_lower = [str(w).lower() for w in SPAM_KEYWORDS if w]
-            existing_ids = set(message_id(existing) for existing in MESSAGES)
-            changed = False; any_spam = False
-            for sender, body, timestamp in parsed_items:
-                # تشخیص لینک مشکوک
-                alerts = THREAT.check_url(body)
-                if alerts:
-                    for alert in alerts:
-                        SECURITY.log_event("THREAT_URL", f"{alert} (از {sender})")
-                    self.set_status("⚠️ هشدار امنیتی: " + alerts[0])
-                    any_spam = True # Treat as spam
-                
-                spam = is_spam_body(body, keywords_lower) or bool(alerts)
-                if spam: any_spam = True
-                
-                canon_sender = canonical_phone(sender) or sender
-                new_message = {"sender": canon_sender, "body": body, "time": timestamp, "type": "received", "spam": spam}
-                new_id = message_id(new_message)
-                if new_id in existing_ids: continue
-                MESSAGES.append(new_message); existing_ids.add(new_id); changed = True
-            if not changed: return
-        if not save_data(): self.set_status("ذخیره پیامک جدید ناموفق بود."); return
-        if any_spam:
-            self.set_status("یک پیام مشکوک/تبلیغاتی ذخیره شد.")
-            if self.screen_manager.current == "spam": self.refresh_spam_view()
-            if self.screen_manager.current == "suspicious": self.refresh_suspicious_view()
-        else:
-            self.refresh_conversations()
-            if self.screen_manager.current == "chat":
-                for sender, _, _ in parsed_items:
-                    if canonical_phone(sender) == canonical_phone(self.current_number): self.refresh_chat_messages(); break
-
-    # --- Misc Methods ---
-    def on_keyboard(self, window, key, scancode, codepoint, modifiers):
-        if key == 27:
-            if self.screen_manager.current == "home": return False
-            if self.screen_manager.current in ["settings", "security", "suspicious"]: self.settings_unlocked = False
-            if self.screen_manager.current == "chat":
-                self.current_number = ""; self.current_name = ""
-            self.go("home")
-            return True
-        return False
-
-    def on_request_close(self, *args, **kwargs):
-        if self.screen_manager.current != "home":
-            if self.screen_manager.current in ["settings", "security", "suspicious"]: self.settings_unlocked = False
-            if self.screen_manager.current == "chat":
-                self.current_number = ""; self.current_name = ""
-            self.go("home")
-            return True
-        return False
 
     def _build_contact_name_cache(self):
         cache = {}
@@ -981,6 +477,35 @@ class SmsApp(App):
             try: self.settings_status.text = fa(message)
             except Exception: pass
 
+    def open_change_password(self, *_):
+        content = BoxLayout(orientation="vertical", spacing=dp(10), padding=dp(14))
+        current = Field("رمز فعلی", height=dp(45)); current.password = True
+        new_password = Field("رمز جدید", height=dp(45)); new_password.password = True
+        confirm = Field("تکرار رمز جدید", height=dp(45)); confirm.password = True
+        status = Txt("", size=sp(11), color=RED, size_hint_y=None, height=dp(25))
+        content.add_widget(current); content.add_widget(new_password); content.add_widget(confirm); content.add_widget(status)
+        popup = Popup(title="تغییر رمز عبور", content=content, size_hint=(0.9, None), height=dp(390), auto_dismiss=False)
+
+        def save_new_password(*_):
+            global APP_PASSWORD
+            old = current.text.strip(); new = new_password.text.strip(); repeated = confirm.text.strip()
+            if old != APP_PASSWORD: status.text = fa("رمز فعلی اشتباه است."); return
+            if not new: status.text = fa("رمز جدید را وارد کنید."); return
+            if len(new) < 4: status.text = fa("رمز باید حداقل ۴ کاراکتر باشد."); return
+            if new != repeated: status.text = fa("رمزهای جدید مطابقت ندارند."); return
+            previous_password = APP_PASSWORD
+            APP_PASSWORD = new
+            if not save_data():
+                APP_PASSWORD = previous_password
+                status.text = fa("ذخیره رمز ناموفق بود.")
+                return
+            popup.dismiss()
+            self.set_status("رمز عبور با موفقیت تغییر کرد.")
+
+        content.add_widget(ModernActionButton("ذخیره رمز جدید", save_new_password, primary=True))
+        content.add_widget(ModernActionButton("انصراف", lambda *_: popup.dismiss()))
+        popup.open()
+
     def make_scroll_list(self):
         scroll = ScrollView(do_scroll_x=False, bar_width=dp(3), scroll_type=["bars", "content"])
         content = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(9), padding=[dp(2), dp(4), dp(2), dp(12)])
@@ -1005,6 +530,25 @@ class SmsApp(App):
         elif screen == "contacts": self.refresh_contacts()
         elif screen == "settings": self.refresh_settings_view()
 
+    def on_keyboard(self, window, key, scancode, codepoint, modifiers):
+        if key == 27:
+            if self.screen_manager.current == "home": return False
+            if self.screen_manager.current == "settings": self.settings_unlocked = False
+            if self.screen_manager.current == "chat":
+                self.current_number = ""; self.current_name = ""
+            self.go("home")
+            return True
+        return False
+
+    def on_request_close(self, *args, **kwargs):
+        if self.screen_manager.current != "home":
+            if self.screen_manager.current == "settings": self.settings_unlocked = False
+            if self.screen_manager.current == "chat":
+                self.current_number = ""; self.current_name = ""
+            self.go("home")
+            return True
+        return False
+
     def _schedule_conv_search(self, *_):
         if self._conv_search_event: self._conv_search_event.cancel()
         self._conv_search_event = Clock.schedule_once(lambda dt: self.refresh_conversations(), 0.22)
@@ -1013,7 +557,6 @@ class SmsApp(App):
         if self._contact_search_event: self._contact_search_event.cancel()
         self._contact_search_event = Clock.schedule_once(lambda dt: self.refresh_contacts(), 0.22)
 
-    # --- UI Builders & Refreshers (Home, Chat, Contacts) ---
     def build_home(self):
         root = BoxLayout(orientation="vertical", padding=[dp(16), dp(12), dp(16), dp(6)], spacing=dp(8))
         header = BoxLayout(size_hint_y=None, height=dp(54), spacing=dp(8))
@@ -1045,7 +588,7 @@ class SmsApp(App):
         back.font_size = sp(25)
         header.add_widget(back)
         title_box = BoxLayout(orientation="vertical", spacing=0)
-        # رفع مشکل بریدگی نام: استفاده از Txt با shorten=False
+        # رفع بریدگی نام: shorten=False
         self.chat_title = Txt("گفتگو", size=sp(17), bold=True, shorten=False)
         title_box.add_widget(self.chat_title)
         header.add_widget(title_box)
@@ -1080,6 +623,17 @@ class SmsApp(App):
         root.add_widget(self.contacts_scroll)
         self.contacts_screen.add_widget(root)
 
+    def build_settings(self):
+        root = BoxLayout(orientation="vertical", padding=[dp(16), dp(12), dp(16), dp(10)], spacing=dp(9))
+        header = BoxLayout(size_hint_y=None, height=dp(48))
+        header.add_widget(Txt("تنظیمات", size=sp(22), bold=True))
+        header.add_widget(ModernActionButton("بازگشت", lambda *_: self.go("home"), height=dp(40), size_hint_x=None, width=dp(82)))
+        root.add_widget(header)
+        self.settings_content = BoxLayout(orientation="vertical", spacing=dp(9))
+        root.add_widget(self.settings_content)
+        self.settings_screen.add_widget(root)
+        self.refresh_settings_view()
+
     def build_spam_screen(self):
         root = BoxLayout(orientation="vertical", padding=[dp(16), dp(12), dp(16), dp(10)], spacing=dp(9))
         header = BoxLayout(size_hint_y=None, height=dp(48))
@@ -1096,70 +650,6 @@ class SmsApp(App):
         scroll, self.spam_list = self.make_scroll_list()
         root.add_widget(scroll)
         self.spam_screen.add_widget(root)
-
-    def refresh_chat_messages(self):
-        self.chat_messages.clear_widgets()
-        target = canonical_phone(self.current_number)
-        if is_number_blocked(target):
-            self.chat_messages.add_widget(EmptyState("این گفتگو در دسترس نیست", "این شماره مسدود شده است.", size_hint_y=None, height=dp(220)))
-            return
-            
-        items = []
-        with _DATA_LOCK:
-            for m in MESSAGES:
-                num = canonical_phone(m.get("sender") or m.get("address"))
-                if num != target: continue
-                if is_number_blocked(num) or m.get("spam", False) or message_id(m) in DELETED_SPAM_IDS: continue
-                items.append(m)
-                
-        items.sort(key=lambda x: int(x.get("time", 0)), reverse=True)
-        
-        if not items:
-            self.chat_messages.add_widget(EmptyState("شروع گفتگو", "اولین پیام این گفتگو را بنویسید.", size_hint_y=None, height=dp(220)))
-            return
-        
-        last_group = None
-        for item in items:
-            current_group = get_time_group(item.get("time", 0))
-            if current_group != last_group:
-                header = Txt(current_group, size=sp(11), color=MUTED, align="center", shorten=False, size_hint_y=None, height=dp(28))
-                self.chat_messages.add_widget(header)
-                last_group = current_group
-
-            outgoing = item.get("type") == "sent"
-            body_text = str(item.get("body", ""))
-            
-            row = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(10), padding=[dp(2), dp(2)])
-            bubble = MessageBubble(orientation="vertical", size_hint=(0.82, None), height=dp(10), 
-                                   padding=[dp(12), dp(6)], 
-                                   bg=PALE_BLUE if outgoing else SURFACE, 
-                                   radius=dp(16), 
-                                   on_long_press=lambda item=item: self.show_message_menu(item))
-            
-            body_label = Txt(body_text, size=sp(13), color=INK, shorten=False, size_hint_y=None, height=dp(10))
-            
-            def set_text_width(instance, width, label=body_label):
-                label.text_size = (width - dp(24), None)
-            bubble.bind(width=set_text_width)
-            bubble.add_widget(body_label)
-            
-            time_label = Txt(format_time(item.get("time", 0)), size=sp(9), color=MUTED, align="left" if outgoing else "right", shorten=False, size_hint_y=None, height=dp(15))
-            bubble.add_widget(time_label)
-            
-            def adjust_bubble_height(instance, value, b=bubble, r=row, bl=body_label, tl=time_label):
-                total_height = bl.texture_size[1] + tl.height + dp(12)
-                b.height = total_height
-                r.height = total_height + dp(4)
-            
-            body_label.bind(texture_size=adjust_bubble_height)
-            
-            if outgoing:
-                row.add_widget(Widget(size_hint_x=0.18)); row.add_widget(bubble)
-            else:
-                row.add_widget(bubble); row.add_widget(Widget(size_hint_x=0.18))
-            self.chat_messages.add_widget(row)
-            
-        Clock.schedule_once(lambda dt: setattr(self.chat_scroll, "scroll_y", 1), 0.1)
 
     def refresh_spam_view(self):
         if not hasattr(self, "spam_list"): return
@@ -1305,6 +795,70 @@ class SmsApp(App):
         self.chat_input.text = ""
         self.refresh_chat_messages()
         self.screen_manager.current = "chat"
+
+    def refresh_chat_messages(self):
+        self.chat_messages.clear_widgets()
+        target = canonical_phone(self.current_number)
+        if is_number_blocked(target):
+            self.chat_messages.add_widget(EmptyState("این گفتگو در دسترس نیست", "این شماره مسدود شده است.", size_hint_y=None, height=dp(220)))
+            return
+            
+        items = []
+        with _DATA_LOCK:
+            for m in MESSAGES:
+                num = canonical_phone(m.get("sender") or m.get("address"))
+                if num != target: continue
+                if is_number_blocked(num) or m.get("spam", False) or message_id(m) in DELETED_SPAM_IDS: continue
+                items.append(m)
+                
+        items.sort(key=lambda x: int(x.get("time", 0)), reverse=True)
+        
+        if not items:
+            self.chat_messages.add_widget(EmptyState("شروع گفتگو", "اولین پیام این گفتگو را بنویسید.", size_hint_y=None, height=dp(220)))
+            return
+        
+        last_group = None
+        for item in items:
+            current_group = get_time_group(item.get("time", 0))
+            if current_group != last_group:
+                header = Txt(current_group, size=sp(11), color=MUTED, align="center", shorten=False, size_hint_y=None, height=dp(28))
+                self.chat_messages.add_widget(header)
+                last_group = current_group
+
+            outgoing = item.get("type") == "sent"
+            body_text = str(item.get("body", ""))
+            
+            row = BoxLayout(orientation="horizontal", size_hint_y=None, height=dp(10), padding=[dp(2), dp(2)])
+            bubble = MessageBubble(orientation="vertical", size_hint=(0.82, None), height=dp(10), 
+                                   padding=[dp(12), dp(6)], 
+                                   bg=PALE_BLUE if outgoing else SURFACE, 
+                                   radius=dp(16), 
+                                   on_long_press=lambda item=item: self.show_message_menu(item))
+            
+            body_label = Txt(body_text, size=sp(13), color=INK, shorten=False, size_hint_y=None, height=dp(10))
+            
+            def set_text_width(instance, width, label=body_label):
+                label.text_size = (width - dp(24), None)
+            bubble.bind(width=set_text_width)
+            bubble.add_widget(body_label)
+            
+            time_label = Txt(format_time(item.get("time", 0)), size=sp(9), color=MUTED, align="left" if outgoing else "right", shorten=False, size_hint_y=None, height=dp(15))
+            bubble.add_widget(time_label)
+            
+            def adjust_bubble_height(instance, value, b=bubble, r=row, bl=body_label, tl=time_label):
+                total_height = bl.texture_size[1] + tl.height + dp(12)
+                b.height = total_height
+                r.height = total_height + dp(4)
+            
+            body_label.bind(texture_size=adjust_bubble_height)
+            
+            if outgoing:
+                row.add_widget(Widget(size_hint_x=0.18)); row.add_widget(bubble)
+            else:
+                row.add_widget(bubble); row.add_widget(Widget(size_hint_x=0.18))
+            self.chat_messages.add_widget(row)
+            
+        Clock.schedule_once(lambda dt: setattr(self.chat_scroll, "scroll_y", 1), 0.1)
 
     def show_message_menu(self, item):
         content = BoxLayout(orientation="vertical", spacing=dp(5), padding=dp(10))
@@ -1455,14 +1009,40 @@ class SmsApp(App):
         self.screen_manager.current = "chat"
         self.chat_input.hint_text = fa("شماره تلفن را وارد کنید و پیام خود را بنویسید")
 
-    def add_keyword(self, *_):
-        if not hasattr(self, "keyword_input"): return
-        word = self.keyword_input.text.strip()
-        if not word: self.set_status("ابتدا یک کلمه وارد کنید."); return
-        if word in SPAM_KEYWORDS: self.set_status("این کلمه قبلاً ثبت شده است."); return
-        SPAM_KEYWORDS.append(word)
-        if not save_data(): SPAM_KEYWORDS.remove(word); self.set_status("ذخیره کلمه ناموفق بود."); return
-        self.keyword_input.text = ""; self.refresh_keywords(); self.set_status("کلمه با موفقیت اضافه شد.")
+    def refresh_settings_view(self):
+        if not hasattr(self, "settings_content"): return
+        self.settings_content.clear_widgets()
+        self.settings_status = Txt("", size=sp(11), color=GREEN, size_hint_y=None, height=dp(26))
+        self.settings_content.add_widget(self.settings_status)
+        if not self.settings_unlocked:
+            self.settings_content.add_widget(Txt("برای مدیریت فیلتر پیامک، رمز عبور را وارد کنید.", size=sp(13), color=MUTED, size_hint_y=None, height=dp(42)))
+            self.password_input = Field("رمز عبور", height=dp(48))
+            self.password_input.password = True
+            self.settings_content.add_widget(self.password_input)
+            self.settings_content.add_widget(ModernActionButton("ورود به تنظیمات", self.unlock_settings, primary=True))
+            self.settings_content.add_widget(Widget())
+            self.settings_content.add_widget(Txt("نسخه ۳٫۰  •  پیام‌رسان هوشمند", size=sp(10), color=MUTED, align="center", shorten=False, size_hint_y=None, height=dp(28)))
+            return
+        self.settings_content.add_widget(Txt("مدیریت کلمات تبلیغاتی", size=sp(16), bold=True, size_hint_y=None, height=dp(34)))
+        self.settings_content.add_widget(ModernActionButton("پیام‌های تبلیغاتی", self.open_spam_screen, primary=True))
+        self.keyword_input = Field("کلمه یا عبارت جدید", height=dp(46))
+        self.settings_content.add_widget(self.keyword_input)
+        self.settings_content.add_widget(ModernActionButton("＋ افزودن کلمه", self.add_keyword, primary=True))
+        scroll, self.keyword_list = self.make_scroll_list()
+        scroll.size_hint_y = 1
+        self.settings_content.add_widget(scroll)
+        self.settings_content.add_widget(ModernActionButton("تغییر رمز عبور", self.open_change_password))
+        self.settings_content.add_widget(ModernActionButton("تنظیم به عنوان پیامک پیش‌فرض", self.request_default_sms_role, primary=True))
+        self.settings_content.add_widget(ModernActionButton("قفل کردن تنظیمات", self.lock_settings))
+        self.refresh_keywords()
+
+    def unlock_settings(self, *_):
+        if self.password_input.text != APP_PASSWORD:
+            self.set_status("رمز عبور اشتباه است.")
+            self.password_input.text = ""
+            return
+        self.settings_unlocked = True
+        self.refresh_settings_view()
 
     def refresh_keywords(self):
         if not hasattr(self, "keyword_list"): return
@@ -1472,6 +1052,15 @@ class SmsApp(App):
             row.add_widget(Txt(word, size=sp(12)))
             row.add_widget(ModernActionButton("حذف", lambda *_args, w=word: self.remove_keyword(w), height=dp(34), size_hint_x=None, width=dp(62)))
             self.keyword_list.add_widget(row)
+
+    def add_keyword(self, *_):
+        if not hasattr(self, "keyword_input"): return
+        word = self.keyword_input.text.strip()
+        if not word: self.set_status("ابتدا یک کلمه وارد کنید."); return
+        if word in SPAM_KEYWORDS: self.set_status("این کلمه قبلاً ثبت شده است."); return
+        SPAM_KEYWORDS.append(word)
+        if not save_data(): SPAM_KEYWORDS.remove(word); self.set_status("ذخیره کلمه ناموفق بود."); return
+        self.keyword_input.text = ""; self.refresh_keywords(); self.set_status("کلمه با موفقیت اضافه شد.")
 
     def remove_keyword(self, word):
         if word not in SPAM_KEYWORDS: return
@@ -1582,11 +1171,7 @@ class SmsApp(App):
                     else:
                         item = {"sender": canon_addr, "body": body, "time": date, "type": "sent" if is_sent else "received"}
                     body_lower = body.lower()
-                    
-                    # تشخیص اسپم و لینک
-                    url_alerts = THREAT.check_url(body)
-                    item["spam"] = (kind == 1 and (any(w and w in body_lower for w in keywords_lower) or bool(url_alerts)))
-                    
+                    item["spam"] = (kind == 1 and any(w and w in body_lower for w in keywords_lower))
                     if message_id(item) in deleted_snapshot: continue
                     loaded.append(item)
             for remaining in existing.values():
@@ -1617,6 +1202,31 @@ class SmsApp(App):
             except Exception: pass
             request_permissions(required, self.permission_result)
         except Exception as exc: self.set_status("خطای درخواست مجوز: " + str(exc))
+
+    def request_default_sms_role(self):
+        if platform != "android":
+            self.set_status("این قابلیت فقط در اندروید فعال است.")
+            return
+        try:
+            from jnius import autoclass
+            PythonActivity = autoclass('org.kivy.android.PythonActivity')
+            activity = PythonActivity.mActivity
+            role_manager = activity.getSystemService("role")
+            
+            if role_manager is not None:
+                RoleManager = autoclass('android.app.role.RoleManager')
+                role_name = RoleManager.ROLE_SMS
+                if role_manager.isRoleAvailable(role_name):
+                    intent = role_manager.createRequestRoleIntent(role_name)
+                    activity.startActivityForResult(intent, 1)
+                    self.set_status("در حال باز کردن تنظیمات پیامک پیش‌فرض…")
+                else:
+                    self.set_status("نقش پیامک پیش‌فرض در این دستگاه در دسترس نیست.")
+            else:
+                self.set_status("سیستم از RoleManager پشتیبانی نمی‌کند.")
+        except Exception as exc:
+            print("RoleManager error:", exc)
+            self.set_status("خطا در درخواست پیامک پیش‌فرض: " + str(exc))
 
     def permission_result(self, permissions, grants):
         try: grant_list = list(grants)
@@ -1684,6 +1294,38 @@ class SmsApp(App):
                 except Exception as exc: print("SMS PDU parse error:", exc)
             if parsed: Clock.schedule_once(lambda dt, items=parsed: self._handle_incoming_sms(items), 0)
         except Exception as exc: print("SMS receiver error:", exc)
+
+    def _handle_incoming_sms(self, parsed_items):
+        # SMS Flood Protection
+        now = time.time()
+        self.sms_timestamps = [t for t in self.sms_timestamps if now - t < 60]
+        if len(self.sms_timestamps) + len(parsed_items) > 30:
+            self.set_status("هشدار: حجم غیرعادی پیامک! عملیات محدود شد.")
+            return
+        self.sms_timestamps.extend([now] * len(parsed_items))
+
+        with _DATA_LOCK:
+            keywords_lower = [str(w).lower() for w in SPAM_KEYWORDS if w]
+            existing_ids = set(message_id(existing) for existing in MESSAGES)
+            changed = False; any_spam = False
+            for sender, body, timestamp in parsed_items:
+                spam = is_spam_body(body, keywords_lower)
+                if spam: any_spam = True
+                canon_sender = canonical_phone(sender) or sender
+                new_message = {"sender": canon_sender, "body": body, "time": timestamp, "type": "received", "spam": spam}
+                new_id = message_id(new_message)
+                if new_id in existing_ids: continue
+                MESSAGES.append(new_message); existing_ids.add(new_id); changed = True
+            if not changed: return
+        if not save_data(): self.set_status("ذخیره پیامک جدید ناموفق بود."); return
+        if any_spam:
+            self.set_status("یک پیام تبلیغاتی در بخش پیام‌های فیلترشده ذخیره شد.")
+            if self.screen_manager.current == "spam": self.refresh_spam_view()
+        else:
+            self.refresh_conversations()
+            if self.screen_manager.current == "chat":
+                for sender, _, _ in parsed_items:
+                    if canonical_phone(sender) == canonical_phone(self.current_number): self.refresh_chat_messages(); break
 
     def on_pause(self):
         self.stop_receiver()
