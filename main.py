@@ -30,7 +30,6 @@ from kivy.uix.popup import Popup
 if platform == "android":
     try:
         from jnius import autoclass
-        # این کلاس‌ها برای اعلام نقش پیام‌رسان پیش‌فرض در اندروید ۱۰+ لازم هستند
         RoleManager = autoclass('android.app.role.RoleManager')
         Intent = autoclass('android.content.Intent')
         PythonActivity = autoclass('org.kivy.android.PythonActivity')
@@ -599,7 +598,7 @@ class SmsApp(App):
         header.add_widget(back)
         title_box = BoxLayout(orientation="vertical", spacing=0)
         self.chat_title = Txt("گفتگو", size=sp(17), bold=True)
-        title_box.add_widget(self.chat_title); title_box.add_widget(self.chat_subtitle)
+        title_box.add_widget(self.chat_title)
         header.add_widget(title_box)
         root.add_widget(header)
         self.recipient_bar = BoxLayout(orientation="vertical", size_hint_y=None, height=0)
@@ -846,6 +845,7 @@ class SmsApp(App):
             
         # تنظیم اسکرول برای نمایش پیام‌های جدیدتر (پایین صفحه) هنگام باز شدن
         Clock.schedule_once(lambda dt: setattr(self.chat_scroll, "scroll_y", 1), 0.1)
+
     def show_message_menu(self, item):
         content = BoxLayout(orientation="vertical", spacing=dp(5), padding=dp(10))
         popup = Popup(title="امکانات پیام", content=content, size_hint=(0.82, None), height=dp(480))
