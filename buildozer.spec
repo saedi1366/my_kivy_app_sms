@@ -5,7 +5,7 @@ package.name = smsmessenger
 p4a.source_dir = .buildozer/android/platform/python-for-android
 package.domain = ir.mostafa
 
-android.extra_manifest_application_arguments = ./sms_manifest_application.xml
+android.extra_manifest_application_xml = ./sms_manifest_application.xml
 android.add_src = java_src
 
 source.dir = .
