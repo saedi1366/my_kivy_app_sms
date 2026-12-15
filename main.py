@@ -433,28 +433,122 @@ class SettingsScreen(Screen): pass
 class SpamScreen(Screen): pass
 
 class SmsApp(App):
-    def start_java_sms_bridge(self):
-        """خواندن پیامک‌هایی که SmsReceiver جاوا در SharedPreferences ذخیره کرده"""
+    
+    def _is_default_sms_app(self):
+        """بررسی نقش رسمی پیامک پیش‌فرض در اندروید."""
+        if platform != "android" or not ANDROID_READY:
+            return False
+
         try:
             from jnius import autoclass
-            PythonActivity = autoclass('org.kivy.android.PythonActivity')
-            activity = PythonActivity.mActivity
-            prefs = activity.getSharedPreferences("sms_bridge", 0)  # MODE_PRIVATE = 0
-            pending = prefs.getString("pending", "")
+
+            activity = autoclass(
+                "org.kivy.android.PythonActivity"
+            ).mActivity
+
+            BuildVersion = autoclass("android.os.Build$VERSION")
+            sdk = int(BuildVersion.SDK_INT)
+
+            if sdk >= 29:
+                RoleManager = autoclass("android.app.role.RoleManager")
+                role_manager = activity.getSystemService("role")
+
+                if role_manager is None:
+                    return False
+
+                if not role_manager.isRoleAvailable(RoleManager.ROLE_SMS):
+                    return False
+
+                return bool(role_manager.isRoleHeld(RoleManager.ROLE_SMS))
+
+            TelephonySms = autoclass("android.provider.Telephony$Sms")
+            default_package = TelephonySms.getDefaultSmsPackage(activity)
+            return str(default_package or "") == str(activity.getPackageName())
+
+        except Exception as exc:
+            print("SMS role check error:", exc)
+            return False
+
+    def _insert_sent_sms_provider(self, number, body, timestamp):
+        """ثبت پیام ارسال‌شده در SMS Provider؛ فقط وقتی برنامه پیش‌فرض است."""
+        if not self._is_default_sms_app():
+            return True
+
+        try:
+            from jnius import autoclass
+
+            activity = autoclass(
+                "org.kivy.android.PythonActivity"
+            ).mActivity
+
+            ContentValues = autoclass("android.content.ContentValues")
+            Uri = autoclass("android.net.Uri")
+
+            values = ContentValues()
+            values.put("address", str(number))
+            values.put("body", str(body))
+            values.put("date", int(timestamp))
+            values.put("date_sent", int(timestamp))
+            values.put("read", 1)
+            values.put("seen", 1)
+            values.put("type", 2)
+
+            uri = Uri.parse("content://sms/sent")
+            result = activity.getContentResolver().insert(uri, values)
+            return result is not None
+
+        except Exception as exc:
+            print("SMS Provider sent insert error:", exc)
+            return False
+
+    
+    def start_java_sms_bridge(self):
+        """خواندن پیامک‌های ذخیره‌شده توسط SmsReceiver جاوا."""
+        try:
+            from jnius import autoclass
+
+            activity = autoclass(
+                "org.kivy.android.PythonActivity"
+            ).mActivity
+
+            prefs = activity.getSharedPreferences("sms_bridge", 0)
+            pending = str(prefs.getString("pending", "") or "")
+
             if not pending:
                 return
+
             prefs.edit().putString("pending", "").apply()
-            for line in pending.split("\n"):
+
+            parsed = []
+
+            for line in pending.splitlines():
                 if not line.strip():
                     continue
-                parts = line.split("|||")
-                if len(parts) < 3:
+
+                parts = line.split("|||", 2)
+                if len(parts) != 3:
                     continue
-                sender, ts, body = parts[0], int(parts[1]), parts[2]
-                parsed = [(sender, body, ts)]
-                Clock.schedule_once(lambda dt, items=parsed: self._handle_incoming_sms(items), 0)
-        except Exception as e:
-            print("Java bridge read error:", e)
+
+                sender, timestamp, body = parts
+
+                ts = safe_timestamp(timestamp)
+                body = body.replace("\r", " ").strip()
+
+                if not sender.strip() or not body:
+                    continue
+
+                parsed.append((sender.strip(), body, ts))
+
+            if parsed:
+                Clock.schedule_once(
+                    lambda dt, items=parsed:
+                    self._handle_incoming_sms(items),
+                    0
+                )
+
+        except Exception:
+            print("Java bridge read error:", traceback.format_exc())
+
     def build(self):
         self.title = "پیام‌رسان"
         Window.clearcolor = BG
@@ -743,6 +837,7 @@ class SmsApp(App):
                     return True
 
             row.bind(on_touch_up=on_row_touch)
+            self.spam_list.add_widget(row)
 
     def show_full_spam_message(self, item):
         content = BoxLayout(orientation="vertical", spacing=dp(10), padding=dp(12))
@@ -1006,43 +1101,116 @@ class SmsApp(App):
         popup.open()
 
     def forward_message(self, item):
-        content = BoxLayout(orientation="vertical", spacing=dp(10), padding=dp(12))
-        number_field = Field("شماره مقصد", multiline=False, height=dp(45), rtl=False)
+        content = BoxLayout(
+            orientation="vertical",
+            spacing=dp(10),
+            padding=dp(12)
+        )
+    
+        number_field = Field(
+            "شماره مقصد",
+            multiline=False,
+            height=dp(45),
+            rtl=False
+        )
         content.add_widget(number_field)
-        popup = Popup(title="ارسال مجدد پیام", content=content, size_hint=(0.9, None), height=dp(200))
+    
+        popup = Popup(
+            title="ارسال مجدد پیام",
+            content=content,
+            size_hint=(0.9, None),
+            height=dp(200)
+        )
+    
         def send_forward(*_):
             number = number_field.text.strip()
             message = str(item.get("body", "")).strip()
-            if not number or not message: self.set_status("شماره یا متن خالی است."); return
-            if platform != "android" or not ANDROID_READY: self.set_status("ارسال فقط در اندروید فعال است."); return
+    
+            if not number or not message:
+                self.set_status("شماره یا متن خالی است.")
+                return
+    
+            if platform != "android" or not ANDROID_READY:
+                self.set_status("ارسال فقط در اندروید فعال است.")
+                return
+    
             number_canon = canonical_phone(number)
             digit_count = len(re.sub(r"\D", "", number_canon))
+    
             if not number_canon or not 7 <= digit_count <= 15:
                 self.set_status("شماره مقصد معتبر نیست.")
                 return
-            new_item = {"sender": number_canon, "body": message, "time": int(time.time() * 1000), "type": "sent", "forwarded": True}
-            with _DATA_LOCK: MESSAGES.append(new_item)
+    
+            new_item = {
+                "sender": number_canon,
+                "body": message,
+                "time": int(time.time() * 1000),
+                "type": "sent",
+                "forwarded": True
+            }
+    
+            with _DATA_LOCK:
+                MESSAGES.append(new_item)
+    
             if not save_data():
                 with _DATA_LOCK:
-                    try: MESSAGES.remove(new_item)
-                    except ValueError: pass
+                    try:
+                        MESSAGES.remove(new_item)
+                    except ValueError:
+                        pass
+    
                 self.set_status("ذخیره پیام انجام نشد؛ پیام ارسال نشد.")
                 return
+    
             try:
                 from jnius import autoclass
-                manager = autoclass("android.telephony.SmsManager").getDefault()
+    
+                manager = autoclass(
+                    "android.telephony.SmsManager"
+                ).getDefault()
+    
                 parts = manager.divideMessage(message)
-                if parts is not None and parts.size() > 1: manager.sendMultipartTextMessage(number, None, parts, None, None)
-                else: manager.sendTextMessage(number, None, message, None, None)
-                popup.dismiss(); self.set_status("درخواست ارسال پیامک ثبت شد؛ تحویل نهایی ممکن است کمی زمان ببرد.")
+    
+                if parts is not None and parts.size() > 1:
+                    manager.sendMultipartTextMessage(
+                        number, None, parts, None, None
+                    )
+                else:
+                    manager.sendTextMessage(
+                        number, None, message, None, None
+                    )
+    
+                # ثبت پیام ارسال‌شده در SMS Provider
+                try:
+                    self._insert_sent_sms_provider(
+                        number_canon,
+                        message,
+                        new_item["time"]
+                    )
+                except Exception as provider_exc:
+                    print("SMS Provider insert error:", provider_exc)
+    
+                popup.dismiss()
+                self.refresh_chat_messages()
+                self.set_status(
+                    "درخواست ارسال پیامک ثبت شد؛ تحویل نهایی ممکن است کمی زمان ببرد."
+                )
+    
             except Exception as exc:
                 with _DATA_LOCK:
-                    try: MESSAGES.remove(new_item)
-                    except ValueError: pass
-                save_data(); self.set_status("ارسال انجام نشد: " + str(exc))
-        content.add_widget(ModernActionButton("ارسال", send_forward, height=dp(45)))
+                    try:
+                        MESSAGES.remove(new_item)
+                    except ValueError:
+                        pass
+    
+                save_data()
+                self.set_status("ارسال انجام نشد: " + str(exc))
+    
+        content.add_widget(
+            ModernActionButton("ارسال", send_forward, height=dp(45))
+        )
+    
         popup.open()
-
     def open_contacts(self, *_):
         self.go("contacts")
 
@@ -1170,12 +1338,13 @@ class SmsApp(App):
             parts = manager.divideMessage(message)
             if parts is not None and parts.size() > 1: manager.sendMultipartTextMessage(number, None, parts, None, None)
             else: manager.sendTextMessage(number, None, message, None, None)
-            
+            self._insert_sent_sms_provider(number, message, new_item["time"])
             self.current_number = number; self.current_name = self.contact_name(number)
             self.recipient_bar.height = 0; self.chat_title.text = fa(self.current_name)
             self.chat_recipient.text = ""
             self.chat_input.text = ""; self.chat_input.hint_text = fa("نوشتن پیام…")
             self.refresh_chat_messages(); self.set_status("درخواست ارسال پیامک ثبت شد؛ تحویل نهایی ممکن است کمی زمان ببرد.")
+            
         except Exception as exc:
             with _DATA_LOCK:
                 try: MESSAGES.remove(new_item)
@@ -1292,23 +1461,62 @@ class SmsApp(App):
             request_permissions(required, self.permission_result)
         except Exception as exc: self.set_status("خطای درخواست مجوز: " + str(exc))
 
-    def request_default_sms_role(self):
+    
+    def request_default_sms_role(self, *_):
         if platform != "android":
             self.set_status("این قابلیت فقط در اندروید فعال است.")
             return
+
         try:
             from jnius import autoclass
-            PythonActivity = autoclass('org.kivy.android.PythonActivity')
-            activity = PythonActivity.mActivity
-            Intent = autoclass('android.content.Intent')
-            Settings = autoclass('android.provider.Settings')
-            # باز کردن تنظیمات پیامک پیش‌فرض به‌صورت مستقیم
-            intent = Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)
-            activity.startActivity(intent)
-            self.set_status("لطفاً برنامه را به‌عنوان پیامک پیش‌فرض انتخاب کنید.")
+
+            activity = autoclass(
+                "org.kivy.android.PythonActivity"
+            ).mActivity
+
+            BuildVersion = autoclass("android.os.Build$VERSION")
+            sdk = int(BuildVersion.SDK_INT)
+
+            if sdk >= 29:
+                RoleManager = autoclass("android.app.role.RoleManager")
+                role_manager = activity.getSystemService("role")
+
+                if role_manager is None:
+                    self.set_status("مدیریت نقش‌های اندروید در دسترس نیست.")
+                    return
+
+                if not role_manager.isRoleAvailable(RoleManager.ROLE_SMS):
+                    self.set_status("نقش پیامک در این دستگاه در دسترس نیست.")
+                    return
+
+                if role_manager.isRoleHeld(RoleManager.ROLE_SMS):
+                    self.set_status("این برنامه هم‌اکنون پیامک پیش‌فرض است.")
+                    return
+
+                intent = role_manager.createRequestRoleIntent(
+                    RoleManager.ROLE_SMS
+                )
+                activity.startActivityForResult(intent, 7412)
+
+                self.set_status(
+                    "درخواست ثبت شد؛ در پنجره اندروید، پیام‌رسان را انتخاب کنید."
+                )
+            else:
+                Intent = autoclass("android.content.Intent")
+                intent = Intent(
+                    "android.provider.Telephony.ACTION_CHANGE_DEFAULT"
+                )
+                intent.putExtra("package", activity.getPackageName())
+                activity.startActivity(intent)
+
+                self.set_status(
+                    "لطفاً پیام‌رسان را به‌عنوان برنامه پیش‌فرض انتخاب کنید."
+                )
+
         except Exception as exc:
-            print("Default SMS error:", exc)
-            self.set_status("خطا: " + str(exc))
+            print("Default SMS role error:", traceback.format_exc())
+            self.set_status("خطا در درخواست پیامک پیش‌فرض: " + str(exc))
+
     def permission_result(self, permissions, grants):
         if isinstance(grants, dict):
             grant_list = [grants.get(p, grants.get(str(p), False)) for p in permissions]
@@ -1333,14 +1541,27 @@ class SmsApp(App):
         Clock.schedule_once(lambda dt: self.start_receiver(), 2.0)
         Clock.schedule_once(lambda dt: self.start_java_sms_bridge(), 3.0)
 
+    
     def start_receiver(self):
-        if not ANDROID_READY or self.receiver_started: return
+        if not ANDROID_READY or self.receiver_started:
+            return
+
+        if self._is_default_sms_app():
+            self.stop_receiver()
+            return
+
         try:
-            self.receiver = BroadcastReceiver(self.on_sms_received, actions=["android.provider.Telephony.SMS_RECEIVED"])
+            self.receiver = BroadcastReceiver(
+                self.on_sms_received,
+                actions=["android.provider.Telephony.SMS_RECEIVED"]
+            )
             self.receiver.start()
             self.receiver_started = True
             self.set_status("دریافت پیامک جدید فعال است.")
-        except Exception as exc: self.set_status("فعال‌سازی دریافت پیامک ناموفق بود: " + str(exc))
+        except Exception as exc:
+            self.set_status(
+                "فعال‌سازی دریافت پیامک ناموفق بود: " + str(exc)
+            )
 
     def stop_receiver(self):
         if self.receiver and self.receiver_started:
@@ -1453,27 +1674,54 @@ class SmsApp(App):
             self.set_status("ذخیره پیامک جدید ناموفق بود.")
             return
 
+        
         if any_spam:
-            self.set_status("یک پیام تبلیغاتی در بخش پیام‌های فیلترشده ذخیره شد.")
+            self.set_status(
+                "یک پیام تبلیغاتی در بخش پیام‌های فیلترشده ذخیره شد."
+            )
             if self.screen_manager.current == "spam":
                 self.refresh_spam_view()
-        else:
-            self.refresh_conversations()
-            if self.screen_manager.current == "chat":
-                for sender, _, _ in parsed_items:
-                    if canonical_phone(sender) == canonical_phone(self.current_number):
-                        self.refresh_chat_messages()
-                        break
+
+        self.refresh_conversations()
+
+        if self.screen_manager.current == "chat":
+            current = canonical_phone(self.current_number)
+            if any(
+                canonical_phone(sender) == current
+                for sender, _, _ in parsed_items
+            ):
+                self.refresh_chat_messages()
+
     def on_pause(self):
         # Keep the receiver registered while the process remains alive.
         # It is still stopped cleanly from on_stop().
         return True
 
+    
     def on_resume(self):
-        if platform == "android" and self.permission_ready:
-            self.start_receiver()
-            Clock.schedule_once(lambda dt: self.start_java_sms_bridge(), 0.5)
-            Clock.schedule_once(lambda dt: self.load_sms_android(), 0.3)
+        if platform != "android" or not self.permission_ready:
+            return
+
+        try:
+            if self._is_default_sms_app():
+                self.stop_receiver()
+                self.set_status("پیام‌رسان، برنامه پیامک پیش‌فرض است.")
+            else:
+                self.start_receiver()
+
+            Clock.schedule_once(
+                lambda dt: self.start_java_sms_bridge(), 0.5
+            )
+
+            threading.Thread(
+                target=self.load_sms_android,
+                daemon=True
+            ).start()
+
+        except Exception as exc:
+            print("Resume error:", traceback.format_exc())
+            self.set_status("خطا هنگام بازگشت به برنامه: " + str(exc))
+
     def on_stop(self):
         self.stop_receiver()
         try:
