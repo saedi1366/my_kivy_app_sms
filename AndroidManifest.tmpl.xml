@@ -41,22 +41,13 @@
             </intent-filter>
         </activity>
 
-        <!-- Receiver اصلی برای SMS_DELIVER (پیامک پیش‌فرض) -->
+        <!-- فقط SMS_DELIVER برای جاوا (وقتی برنامه پیش‌فرض است) -->
         <receiver
             android:name="ir.mostafa.smsmessenger.SmsReceiver"
             android:exported="true"
             android:permission="android.permission.BROADCAST_SMS">
             <intent-filter android:priority="999">
                 <action android:name="android.provider.Telephony.SMS_DELIVER" />
-            </intent-filter>
-        </receiver>
-
-        <!-- Receiver برای SMS_RECEIVED (وقتی پیش‌فرض نیست) -->
-        <receiver
-            android:name="ir.mostafa.smsmessenger.SmsReceiver"
-            android:exported="true">
-            <intent-filter android:priority="999">
-                <action android:name="android.provider.Telephony.SMS_RECEIVED" />
             </intent-filter>
         </receiver>
 
