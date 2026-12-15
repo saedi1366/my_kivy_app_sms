@@ -343,6 +343,8 @@ jobs:
           echo "======================================"
           echo "15. BUILD APK"
           echo "======================================"
+          mkdir -p .buildozer/android/platform
+          git clone --depth 1 https://github.com/kivy/python-for-android.git .buildozer/android/platform/python-for-android
           rm -rf .buildozer
           buildozer android debug
 
