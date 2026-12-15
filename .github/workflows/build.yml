@@ -13,6 +13,8 @@ on:
       - '**/*.ttf'
       - '**/*.json'
       - 'buildozer.spec'
+      - 'AndroidManifest.tmpl.xml'
+      - 'java_src/**/*.java'
       - '.github/workflows/build.yml'
 
 permissions:
@@ -77,13 +79,13 @@ jobs:
             unzip \
             ca-certificates \
             git
-            
+
           echo "======================================"
           echo "2.5. INSTALL RUST (for cryptography)"
           echo "======================================"
+
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
           export PATH="$HOME/.cargo/bin:$PATH"
-            
 
           echo "======================================"
           echo "3. PREPARE PYTHON-FOR-ANDROID"
@@ -343,9 +345,59 @@ jobs:
           echo "======================================"
           echo "15. BUILD APK"
           echo "======================================"
-          
-          
+
           buildozer android debug
+
+          echo "======================================"
+          echo "15.5. INSPECT FINAL APK MANIFEST"
+          echo "======================================"
+
+          APK="$(find bin -maxdepth 1 -type f -name '*.apk' | head -n 1)"
+
+          if [ -z "$APK" ] || [ ! -f "$APK" ]; then
+            echo "ERROR: APK not found for manifest inspection."
+            exit 1
+          fi
+
+          AAPT="$SDK/build-tools/36.0.0/aapt"
+
+          if [ ! -x "$AAPT" ]; then
+            AAPT="$SDK/build-tools/35.0.0/aapt"
+          fi
+
+          if [ ! -x "$AAPT" ]; then
+            echo "ERROR: aapt executable not found."
+            exit 1
+          fi
+
+          echo "APK: $APK"
+          echo "AAPT: $AAPT"
+
+          "$AAPT" dump xmltree "$APK" AndroidManifest.xml \
+            | tee /tmp/final-manifest.txt
+
+          echo "======================================"
+          echo "CHECK REQUIRED SMS COMPONENTS"
+          echo "======================================"
+
+          for component in \
+            SmsReceiver \
+            MmsReceiver \
+            RespondViaMessageService \
+            SMS_DELIVER \
+            WAP_PUSH_DELIVER \
+            RESPOND_VIA_MESSAGE \
+            SENDTO
+          do
+            if grep -q "$component" /tmp/final-manifest.txt; then
+              echo "OK: $component"
+            else
+              echo "ERROR: Missing $component"
+              exit 1
+            fi
+          done
+
+          echo "Final APK manifest inspection passed."
 
           echo "======================================"
           echo "16. VERIFY APK"
