@@ -44,7 +44,6 @@ BG=(.957,.969,.984,1); SURFACE=(1,1,1,1); INK=(.10,.15,.23,1); MUTED=(.43,.49,.5
 PRIMARY=(.22,.35,.91,1); PRIMARY_DARK=(.15,.25,.73,1); PALE_BLUE=(.91,.93,1,1)
 GREEN=(.08,.58,.40,1); RED=(.78,.22,.25,1); BORDER=(.89,.91,.94,1)
 DEFAULT_KEYWORDS=['تبلیغ','تخفیف','فروش','حراج','کد تخفیف','لغو ۱۱','لغو11','هدیه','جشنواره','برنده','قرعه‌کشی','شارژ رایگان','اینترنت رایگان','وام','سود','سرمایه‌گذاری','ثبت‌نام','فرصت شغلی']
-DEFAULT_PASSWORD='1234'  # legacy only; hashed storage is used
 
 def app_data_dir():
     if platform == 'android':
@@ -56,9 +55,9 @@ def app_data_dir():
 DATA_DIR=app_data_dir(); DATA_FILE=os.path.join(DATA_DIR,'sms_data.json')
 SPAM_KEYWORDS=list(DEFAULT_KEYWORDS); MESSAGES=[]; CONTACTS=[]; BLOCKED_NUMBERS=set()
 DELETED_SPAM_IDS=set(); DELETED_MESSAGE_IDS=set(); HIDDEN_CONVERSATIONS=set()
-CLEARED_CONVERSATIONS={}  # {number: clear_timestamp_ms}
+CLEARED_CONVERSATIONS={}
 _DATA_LOCK=threading.RLock()
-PASSWORD_HASH=None; PASSWORD_SALT=None
+PASSWORD_HASH=None; PASSWORD_SALT=None; NEED_SET_PASSWORD=False
 
 @functools.lru_cache(maxsize=16384)
 def _normalize_number_cached(number): return re.sub(r'[^0-9+]','',str(number or ''))
@@ -105,17 +104,18 @@ def _valid_string_set(value): return set(x for x in value if isinstance(x,str) a
 def _hash_password(password, salt):
     return hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), salt.encode('utf-8'), 120000).hex()
 def set_password(password):
-    global PASSWORD_HASH,PASSWORD_SALT,APP_PASSWORD
-    PASSWORD_SALT=secrets.token_hex(16); PASSWORD_HASH=_hash_password(password,PASSWORD_SALT); APP_PASSWORD=password
+    global PASSWORD_HASH,PASSWORD_SALT,NEED_SET_PASSWORD
+    PASSWORD_SALT=secrets.token_hex(16); PASSWORD_HASH=_hash_password(password,PASSWORD_SALT); NEED_SET_PASSWORD=False
 def verify_password(password):
     if PASSWORD_HASH and PASSWORD_SALT: return _hash_password(password,PASSWORD_SALT)==PASSWORD_HASH
-    return password==APP_PASSWORD
-APP_PASSWORD=DEFAULT_PASSWORD
+    return False
 
 def load_data():
-    global SPAM_KEYWORDS,MESSAGES,BLOCKED_NUMBERS,DELETED_SPAM_IDS,DELETED_MESSAGE_IDS,HIDDEN_CONVERSATIONS,CLEARED_CONVERSATIONS,PASSWORD_HASH,PASSWORD_SALT,APP_PASSWORD
+    global SPAM_KEYWORDS,MESSAGES,BLOCKED_NUMBERS,DELETED_SPAM_IDS,DELETED_MESSAGE_IDS,HIDDEN_CONVERSATIONS,CLEARED_CONVERSATIONS,PASSWORD_HASH,PASSWORD_SALT,NEED_SET_PASSWORD
     try:
-        if not os.path.isfile(DATA_FILE): return
+        if not os.path.isfile(DATA_FILE):
+            NEED_SET_PASSWORD=True
+            return
         with open(DATA_FILE,'r',encoding='utf-8') as f: data=json.load(f)
         if not isinstance(data,dict): raise ValueError('Invalid data file')
         words=data.get('keywords',DEFAULT_KEYWORDS); msgs=data.get('messages',[])
@@ -124,7 +124,8 @@ def load_data():
         if not isinstance(msgs,list): msgs=[]
         msgs=[m for m in msgs if isinstance(m,dict) and (m.get('sender') or m.get('address')) and isinstance(m.get('body',''),str)]
         for m in msgs: m.pop('_id',None)
-        password=data.get('password'); ph=data.get('password_hash'); ps=data.get('password_salt')
+        ph=data.get('password_hash'); ps=data.get('password_salt')
+        legacy=data.get('password')
         cleared_raw=data.get('cleared_conversations',{}); cleared={}
         if isinstance(cleared_raw,dict):
             for k,v in cleared_raw.items():
@@ -141,13 +142,13 @@ def load_data():
             DELETED_MESSAGE_IDS=_valid_string_set(data.get('deleted_message_ids',[]))
             HIDDEN_CONVERSATIONS=set(canonical_phone(x) for x in data.get('hidden_conversations',[]) if canonical_phone(x))
             CLEARED_CONVERSATIONS=cleared
-            PASSWORD_HASH=ph if isinstance(ph,str) and ph else None
-            PASSWORD_SALT=ps if isinstance(ps,str) and ps else None
-            if not PASSWORD_HASH and isinstance(password,str) and password:
-                # migrate legacy plaintext password
-                PASSWORD_SALT=secrets.token_hex(16); PASSWORD_HASH=_hash_password(password,PASSWORD_SALT); APP_PASSWORD=password
+            if isinstance(ph,str) and ph and isinstance(ps,str) and ps:
+                PASSWORD_HASH=ph; PASSWORD_SALT=ps; NEED_SET_PASSWORD=False
+            elif isinstance(legacy,str) and legacy:
+                PASSWORD_SALT=secrets.token_hex(16); PASSWORD_HASH=_hash_password(legacy,PASSWORD_SALT); NEED_SET_PASSWORD=False
+                save_data()
             else:
-                APP_PASSWORD=''
+                PASSWORD_HASH=None; PASSWORD_SALT=None; NEED_SET_PASSWORD=True
     except Exception as exc: print('Load error:',exc)
 
 def save_data():
@@ -322,7 +323,24 @@ class SmsApp(App):
         Window.bind(on_request_close=self.on_request_close,on_keyboard=self.on_keyboard)
         Clock.schedule_once(lambda dt:self.refresh_conversations(),.1)
         Clock.schedule_once(lambda dt:self.start_java_sms_bridge(),1.0)
+        if NEED_SET_PASSWORD:
+            Clock.schedule_once(lambda dt:self.force_set_password(),0.2)
         return self.screen_manager
+    def force_set_password(self,*_):
+        c=BoxLayout(orientation='vertical',spacing=dp(10),padding=dp(14))
+        c.add_widget(Txt('برای امنیت، یک رمز عبور تعیین کنید.',size=sp(13),color=INK,shorten=False,size_hint_y=None,height=dp(32)))
+        f1=Field('رمز جدید',height=dp(46));f1.password=True
+        f2=Field('تکرار رمز جدید',height=dp(46));f2.password=True
+        st=Txt('',size=sp(11),color=RED,size_hint_y=None,height=dp(24))
+        c.add_widget(f1);c.add_widget(f2);c.add_widget(st)
+        p=Popup(title='تعیین رمز عبور',content=c,size_hint=(.9,None),height=dp(300),auto_dismiss=False)
+        def save(*_):
+            if len(f1.text.strip())<4:st.text=fa('رمز باید حداقل ۴ کاراکتر باشد.');return
+            if f1.text!=f2.text:st.text=fa('رمزها مطابقت ندارند.');return
+            set_password(f1.text.strip())
+            if not save_data():st.text=fa('ذخیره رمز ناموفق بود.');return
+            p.dismiss();self.set_status('رمز عبور تنظیم شد.')
+        c.add_widget(ModernActionButton('ذخیره رمز',save,primary=True));c.add_widget(ModernActionButton('انصراف',lambda *_:p.dismiss()));p.open()
     def _build_contact_name_cache(self):
         self._contact_name_cache={canonical_phone(c.get('number')):c.get('name') for c in CONTACTS if canonical_phone(c.get('number')) and c.get('name')}
     def _invalidate_contact_cache(self):self._build_contact_name_cache()
@@ -388,8 +406,53 @@ class SmsApp(App):
         root=BoxLayout(orientation='vertical',padding=[dp(16),dp(12),dp(16),dp(8)],spacing=dp(8)); h=BoxLayout(size_hint_y=None,height=dp(48)); h.add_widget(Txt('مخاطبین',size=sp(22),bold=True)); h.add_widget(ModernActionButton('بازگشت',lambda *_:self.go('home'),height=dp(40),size_hint_x=None,width=dp(82))); root.add_widget(h)
         self.contact_search=Field('جست‌وجوی مخاطب یا شماره',height=dp(48)); self.contact_search.bind(text=self._schedule_contact_search); root.add_widget(self.contact_search); self.contacts_scroll,self.contacts_list=self.make_scroll_list(); root.add_widget(self.contacts_scroll); self.contacts_screen.add_widget(root)
     def build_settings(self):
-        root=BoxLayout(orientation='vertical',padding=[dp(16),dp(12),dp(16),dp(10)],spacing=dp(9)); h=BoxLayout(size_hint_y=None,height=dp(48)); h.add_widget(Txt('تنظیمات',size=sp(22),bold=True)); h.add_widget(ModernActionButton('بازگشت',lambda *_:self.go('home'),height=dp(40),size_hint_x=None,width=dp(82))); root.add_widget(h)
-        self.settings_content=BoxLayout(orientation='vertical',spacing=dp(9)); root.add_widget(self.settings_content); self.settings_screen.add_widget(root); self.refresh_settings_view()
+        root = BoxLayout(
+            orientation='vertical',
+            padding=[dp(16), dp(12), dp(16), dp(10)],
+            spacing=dp(9)
+        )
+    
+        h = BoxLayout(
+            size_hint_y=None,
+            height=dp(48)
+        )
+    
+        h.add_widget(Txt('تنظیمات', size=sp(22), bold=True))
+    
+        h.add_widget(
+            ModernActionButton(
+                'بازگشت',
+                lambda *_: self.go('home'),
+                height=dp(40),
+                size_hint_x=None,
+                width=dp(82)
+            )
+        )
+    
+        root.add_widget(h)
+    
+        settings_scroll = ScrollView(
+            do_scroll_x=False,
+            do_scroll_y=True,
+            bar_width=dp(5),
+            scroll_type=['bars', 'content']
+        )
+    
+        self.settings_content = BoxLayout(
+            orientation='vertical',
+            spacing=dp(9),
+            size_hint_y=None
+        )
+    
+        self.settings_content.bind(
+            minimum_height=self.settings_content.setter('height')
+        )
+    
+        settings_scroll.add_widget(self.settings_content)
+        root.add_widget(settings_scroll)
+    
+        self.settings_screen.add_widget(root)
+        self.refresh_settings_view()
     def build_spam_screen(self):
         root=BoxLayout(orientation='vertical',padding=[dp(16),dp(12),dp(16),dp(10)],spacing=dp(9)); h=BoxLayout(size_hint_y=None,height=dp(48)); h.add_widget(Txt('پیام‌های تبلیغاتی',size=sp(20),bold=True)); h.add_widget(ModernActionButton('بازگشت',lambda *_:self.go('settings'),height=dp(40),size_hint_x=None,width=dp(82))); root.add_widget(h)
         self.spam_status=Txt('',size=sp(11),color=MUTED,size_hint_y=None,height=dp(26)); root.add_widget(self.spam_status)
@@ -399,6 +462,8 @@ class SmsApp(App):
         root=BoxLayout(orientation='vertical',padding=[dp(16),dp(12),dp(16),dp(10)],spacing=dp(9)); h=BoxLayout(size_hint_y=None,height=dp(48)); h.add_widget(Txt('شماره‌های مسدودشده',size=sp(19),bold=True)); h.add_widget(ModernActionButton('بازگشت',lambda *_:self.go('settings'),height=dp(40),size_hint_x=None,width=dp(82))); root.add_widget(h)
         self.blocked_status=Txt('',size=sp(11),color=MUTED,size_hint_y=None,height=dp(24)); root.add_widget(self.blocked_status); self.blocked_scroll,self.blocked_list=self.make_scroll_list(); root.add_widget(self.blocked_scroll); self.blocked_screen.add_widget(root)
     def open_change_password(self,*_):
+        if NEED_SET_PASSWORD:
+            self.force_set_password();return
         c=BoxLayout(orientation='vertical',spacing=dp(10),padding=dp(14)); old=Field('رمز فعلی'); old.password=True; new=Field('رمز جدید'); new.password=True; confirm=Field('تکرار رمز جدید'); confirm.password=True; status=Txt('',color=RED,size_hint_y=None,height=dp(25))
         for x in (old,new,confirm,status):c.add_widget(x)
         p=Popup(title='تغییر رمز عبور',content=c,size_hint=(.9,None),height=dp(390),auto_dismiss=False)
@@ -651,17 +716,19 @@ class SmsApp(App):
             if not number or not 7<=len(re.sub(r'\D','',number))<=15 or not body:self.set_status('شماره مقصد یا متن پیام معتبر نیست.');return
             if platform!='android' or not ANDROID_READY:self.set_status('ارسال فقط در اندروید فعال است.');return
             now_ms=int(time.time()*1000)
-            if CLEARED_CONVERSATIONS.get(number) is not None:
-                CLEARED_CONVERSATIONS.pop(number,None)
-            new={'sender':number,'body':body,'time':now_ms,'type':'sent','forwarded':True}
-            with _DATA_LOCK:MESSAGES.append(new)
+            old_clear=CLEARED_CONVERSATIONS.get(number)
+            with _DATA_LOCK:
+                if number in CLEARED_CONVERSATIONS:CLEARED_CONVERSATIONS.pop(number,None)
+                new={'sender':number,'body':body,'time':now_ms,'type':'sent','forwarded':True}
+                MESSAGES.append(new)
             if not save_data():
-                with _DATA_LOCK:MESSAGES.remove(new)
+                with _DATA_LOCK:
+                    if new in MESSAGES:MESSAGES.remove(new)
+                    if old_clear is not None:CLEARED_CONVERSATIONS[number]=old_clear
                 self.set_status('ذخیره پیام انجام نشد؛ ارسال لغو شد.');return
             try:
                 from jnius import autoclass
                 mgr=autoclass('android.telephony.SmsManager').getDefault();parts=mgr.divideMessage(body)
-                ok=True
                 if parts is not None and parts.size()>1:
                     mgr.sendMultipartTextMessage(number,None,parts,None,None)
                 else:
@@ -671,6 +738,7 @@ class SmsApp(App):
             except Exception as exc:
                 with _DATA_LOCK:
                     if new in MESSAGES:MESSAGES.remove(new)
+                    if old_clear is not None:CLEARED_CONVERSATIONS[number]=old_clear
                 save_data();self.set_status('ارسال انجام نشد: '+str(exc))
         c.add_widget(ModernActionButton('ارسال',send));p.open()
     def open_contacts(self,*_):self.go('contacts')
@@ -686,15 +754,111 @@ class SmsApp(App):
     def manual_number_dialog(self,*_):
         self.current_number='';self.current_name='شماره جدید';self.recipient_bar.height=dp(50);self.chat_recipient.text='';self.chat_title.text=fa('شماره جدید');self.chat_messages.clear_widgets();self.chat_messages.add_widget(EmptyState('شروع گفتگو','شماره تلفن را در کادر بالا وارد کنید.',size_hint_y=None,height=dp(220)));self.screen_manager.current='chat';self.chat_input.hint_text=fa('شماره تلفن را وارد کنید و پیام خود را بنویسید')
     def refresh_settings_view(self):
-        if not hasattr(self,'settings_content'):return
-        self.settings_content.clear_widgets();self.settings_status=Txt('',size=sp(11),color=GREEN,size_hint_y=None,height=dp(26));self.settings_content.add_widget(self.settings_status)
+        if not hasattr(self, 'settings_content'):
+            return
+    
+        self.settings_content.clear_widgets()
+    
+        self.settings_status = Txt(
+            '',
+            size=sp(11),
+            color=GREEN,
+            size_hint_y=None,
+            height=dp(26)
+        )
+        self.settings_content.add_widget(self.settings_status)
+    
         if not self.settings_unlocked:
-            self.settings_content.add_widget(Txt('برای مدیریت فیلتر پیامک، رمز عبور را وارد کنید.',size=sp(13),color=MUTED,size_hint_y=None,height=dp(42)));self.password_input=Field('رمز عبور');self.password_input.password=True;self.settings_content.add_widget(self.password_input);self.settings_content.add_widget(ModernActionButton('ورود به تنظیمات',self.unlock_settings,primary=True));self.settings_content.add_widget(Widget());return
-        self.settings_content.add_widget(Txt('مدیریت کلمات تبلیغاتی',size=sp(16),bold=True,size_hint_y=None,height=dp(34)))
-        self.settings_content.add_widget(ModernActionButton('پیام‌های تبلیغاتی',self.open_spam_screen,primary=True));self.settings_content.add_widget(ModernActionButton('شماره‌های مسدودشده',lambda *_:self.go('blocked')))
-        self.keyword_input=Field('کلمه یا عبارت جدید');self.settings_content.add_widget(self.keyword_input);self.settings_content.add_widget(ModernActionButton('＋ افزودن کلمه',self.add_keyword,primary=True))
-        sc,self.keyword_list=self.make_scroll_list();sc.size_hint_y=1;self.settings_content.add_widget(sc);self.settings_content.add_widget(ModernActionButton('تغییر رمز عبور',self.open_change_password));self.settings_content.add_widget(ModernActionButton('تنظیم به عنوان پیامک پیش‌فرض',self.request_default_sms_role,primary=True));self.settings_content.add_widget(ModernActionButton('قفل کردن تنظیمات',self.lock_settings));self.refresh_keywords()
+            self.settings_content.add_widget(
+                Txt(
+                    'برای مدیریت فیلتر پیامک، رمز عبور را وارد کنید.',
+                    size=sp(13),
+                    color=MUTED,
+                    size_hint_y=None,
+                    height=dp(42)
+                )
+            )
+    
+            self.password_input = Field('رمز عبور')
+            self.password_input.password = True
+            self.settings_content.add_widget(self.password_input)
+    
+            self.settings_content.add_widget(
+                ModernActionButton(
+                    'ورود به تنظیمات',
+                    self.unlock_settings,
+                    primary=True
+                )
+            )
+            return
+    
+        self.settings_content.add_widget(
+            Txt(
+                'مدیریت کلمات تبلیغاتی',
+                size=sp(16),
+                bold=True,
+                size_hint_y=None,
+                height=dp(34)
+            )
+        )
+    
+        self.settings_content.add_widget(
+            ModernActionButton(
+                'پیام‌های تبلیغاتی',
+                self.open_spam_screen,
+                primary=True
+            )
+        )
+    
+        self.settings_content.add_widget(
+            ModernActionButton(
+                'شماره‌های مسدودشده',
+                lambda *_: self.go('blocked')
+            )
+        )
+    
+        self.keyword_input = Field('کلمه یا عبارت جدید')
+        self.settings_content.add_widget(self.keyword_input)
+    
+        self.settings_content.add_widget(
+            ModernActionButton(
+                '＋ افزودن کلمه',
+                self.add_keyword,
+                primary=True
+            )
+        )
+    
+        sc, self.keyword_list = self.make_scroll_list()
+        sc.size_hint_y = None
+        sc.size_hint_y = 1
+        sc.height = 0
+        self.settings_content.add_widget(sc)
+    
+        self.settings_content.add_widget(
+            ModernActionButton(
+                'تغییر رمز عبور',
+                self.open_change_password
+            )
+        )
+    
+        self.settings_content.add_widget(
+            ModernActionButton(
+                'تنظیم به عنوان پیامک پیش‌فرض',
+                self.request_default_sms_role,
+                primary=True
+            )
+        )
+    
+        self.settings_content.add_widget(
+            ModernActionButton(
+                'قفل کردن تنظیمات',
+                self.lock_settings
+            )
+        )
+    
+        self.refresh_keywords()
     def unlock_settings(self,*_):
+        if NEED_SET_PASSWORD:self.force_set_password();return
         if not verify_password(self.password_input.text):self.set_status('رمز عبور اشتباه است.');self.password_input.text='';return
         self.settings_unlocked=True;self.refresh_settings_view()
     def refresh_keywords(self):
@@ -723,12 +887,15 @@ class SmsApp(App):
         number=canonical_phone(raw)
         if not number or not 7<=len(re.sub(r'\D','',number))<=15:self.set_status('شماره گیرنده معتبر نیست.');return
         now_ms=int(time.time()*1000)
-        if CLEARED_CONVERSATIONS.get(number) is not None:
-            CLEARED_CONVERSATIONS.pop(number,None)
-        new={'sender':number,'body':body,'time':now_ms,'type':'sent'}
-        with _DATA_LOCK:MESSAGES.append(new)
+        old_clear=CLEARED_CONVERSATIONS.get(number)
+        with _DATA_LOCK:
+            if number in CLEARED_CONVERSATIONS:CLEARED_CONVERSATIONS.pop(number,None)
+            new={'sender':number,'body':body,'time':now_ms,'type':'sent'}
+            MESSAGES.append(new)
         if not save_data():
-            with _DATA_LOCK:MESSAGES.remove(new)
+            with _DATA_LOCK:
+                if new in MESSAGES:MESSAGES.remove(new)
+                if old_clear is not None:CLEARED_CONVERSATIONS[number]=old_clear
             self.set_status('ذخیره پیام انجام نشد؛ پیام ارسال نشد.');return
         try:
             from jnius import autoclass
@@ -739,6 +906,7 @@ class SmsApp(App):
         except Exception as exc:
             with _DATA_LOCK:
                 if new in MESSAGES:MESSAGES.remove(new)
+                if old_clear is not None:CLEARED_CONVERSATIONS[number]=old_clear
             save_data();self.refresh_chat_messages();self.set_status('ارسال انجام نشد: '+str(exc))
     def load_contacts_android(self):
         global CONTACTS
@@ -787,7 +955,6 @@ class SmsApp(App):
                     if ident in deleted_spam or ident in deleted_all:continue
                     if cleared_ts is not None and safe_timestamp(date)<=cleared_ts:continue
                     loaded.append(item);provider_keys.add(k)
-            # Preserve all existing app messages that weren't in the last 500 provider rows
             for m in existing_messages:
                 k=(canonical_phone(m.get('sender') or m.get('address')),str(m.get('body','')),safe_timestamp(m.get('time')))
                 ident=message_id(m);canon=canonical_phone(m.get('sender') or m.get('address'))
@@ -796,7 +963,9 @@ class SmsApp(App):
                 if cleared_ts is not None and safe_timestamp(m.get('time'))<=cleared_ts:continue
                 if k in provider_keys:continue
                 loaded.append(m)
+            loaded.sort(key=lambda m:safe_timestamp(m.get('time')))
             with _DATA_LOCK:
+                old_messages=list(MESSAGES);old_clear=dict(CLEARED_CONVERSATIONS);old_ids=set(DELETED_MESSAGE_IDS);old_spam=set(DELETED_SPAM_IDS)
                 loaded_ids={message_id(x) for x in loaded}
                 for live in MESSAGES:
                     ident=message_id(live);key=canonical_phone(live.get('sender') or live.get('address'))
@@ -804,7 +973,9 @@ class SmsApp(App):
                     if ident not in initial_ids and ident not in loaded_ids and ident not in DELETED_SPAM_IDS and ident not in DELETED_MESSAGE_IDS and (cleared_ts is None or safe_timestamp(live.get('time'))>cleared_ts):
                         loaded.append(live);loaded_ids.add(ident)
                 MESSAGES[:]=loaded
-            if not save_data():self.set_status('پیام‌ها خوانده شدند، اما ذخیره اطلاعات ناموفق بود.');return
+            if not save_data():
+                with _DATA_LOCK:MESSAGES[:]=old_messages;CLEARED_CONVERSATIONS.clear();CLEARED_CONVERSATIONS.update(old_clear);DELETED_MESSAGE_IDS.clear();DELETED_MESSAGE_IDS.update(old_ids);DELETED_SPAM_IDS.clear();DELETED_SPAM_IDS.update(old_spam)
+                self.set_status('پیام‌ها خوانده شدند، اما ذخیره اطلاعات ناموفق بود.');return
             Clock.schedule_once(lambda dt:self.refresh_conversations(),0)
             if self.screen_manager.current=='chat':Clock.schedule_once(lambda dt:self.refresh_chat_messages(),0)
         except Exception as exc:print('SMS provider query:',traceback.format_exc())
@@ -817,7 +988,10 @@ class SmsApp(App):
         if not ANDROID_READY:self.set_status('اتصال اندروید آماده نشد: '+android_import_error);return
         try:
             required=[Permission.READ_SMS,Permission.RECEIVE_SMS,Permission.SEND_SMS,Permission.READ_CONTACTS]
-            if hasattr(Permission,'POST_NOTIFICATIONS'):required.append(Permission.POST_NOTIFICATIONS)
+            try:
+                sdk=int(__import__('jnius').autoclass('android.os.Build$VERSION').SDK_INT)
+                if sdk>=33 and hasattr(Permission,'POST_NOTIFICATIONS'):required.append(Permission.POST_NOTIFICATIONS)
+            except Exception:pass
             request_permissions(required,self.permission_result)
             Clock.schedule_once(lambda dt:self.start_java_sms_bridge(),0.5)
         except Exception as exc:self.set_status('خطای درخواست مجوز: '+str(exc))
@@ -842,7 +1016,6 @@ class SmsApp(App):
             except Exception:grant_list=[]
         grant_list+=([False]*max(0,len(permissions)-len(grant_list)));critical={Permission.READ_SMS,Permission.RECEIVE_SMS,Permission.SEND_SMS}
         if any(p in critical and not g for p,g in zip(permissions,grant_list)):self.set_status('برای خواندن و ارسال پیامک، مجوزهای پیامک را فعال کنید.');return
-        # check contacts permission separately
         contact_ok=True
         for p,g in zip(permissions,grant_list):
             if p==Permission.READ_CONTACTS and not g:contact_ok=False
@@ -895,19 +1068,21 @@ class SmsApp(App):
         now=time.time();self.sms_timestamps=[t for t in self.sms_timestamps if now-t<60];count=len(parsed_items);flood=(len(self.sms_timestamps)+count)>30;self.sms_timestamps.extend([now]*count)
         if flood:self.set_status('هشدار: تعداد پیامک‌های ورودی زیاد است؛ همه پیام‌ها پردازش می‌شوند.')
         with _DATA_LOCK:
-            old_messages=list(MESSAGES);old_clear=dict(CLEARED_CONVERSATIONS);old_ids=set(DELETED_MESSAGE_IDS);old_spam=set(DELETED_SPAM_IDS)
+            old_messages=list(MESSAGES);old_clear=dict(CLEARED_CONVERSATIONS);old_ids=set(DELETED_MESSAGE_IDS);old_spam=set(DELETED_SPAM_IDS);old_hidden=set(HIDDEN_CONVERSATIONS)
             keywords=[str(w).lower() for w in SPAM_KEYWORDS if w];existing={message_id(m) for m in MESSAGES};changed=False;any_spam=False
             for sender,body,ts in parsed_items:
                 canon=canonical_phone(sender) or sender
                 cleared_ts=CLEARED_CONVERSATIONS.get(canon)
                 if cleared_ts is not None and safe_timestamp(ts)>cleared_ts:
                     CLEARED_CONVERSATIONS.pop(canon,None)
+                if canon in HIDDEN_CONVERSATIONS:
+                    HIDDEN_CONVERSATIONS.discard(canon)
                 spam=is_spam_body(body,keywords);item={'sender':canon,'body':body,'time':safe_timestamp(ts),'type':'received','spam':spam};ident=message_id(item)
                 if ident in existing or ident in DELETED_SPAM_IDS or ident in DELETED_MESSAGE_IDS:continue
                 MESSAGES.append(item);existing.add(ident);changed=True;any_spam=any_spam or spam
             if not changed:return
         if not save_data():
-            with _DATA_LOCK:MESSAGES[:]=old_messages;CLEARED_CONVERSATIONS.clear();CLEARED_CONVERSATIONS.update(old_clear);DELETED_MESSAGE_IDS.clear();DELETED_MESSAGE_IDS.update(old_ids);DELETED_SPAM_IDS.clear();DELETED_SPAM_IDS.update(old_spam)
+            with _DATA_LOCK:MESSAGES[:]=old_messages;CLEARED_CONVERSATIONS.clear();CLEARED_CONVERSATIONS.update(old_clear);DELETED_MESSAGE_IDS.clear();DELETED_MESSAGE_IDS.update(old_ids);DELETED_SPAM_IDS.clear();DELETED_SPAM_IDS.update(old_spam);HIDDEN_CONVERSATIONS.clear();HIDDEN_CONVERSATIONS.update(old_hidden)
             self.set_status('ذخیره پیامک جدید ناموفق بود.');return
         if any_spam:
             self.set_status('پیام تبلیغاتی در بخش پیام‌های فیلترشده ذخیره شد.')
