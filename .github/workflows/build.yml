@@ -13,7 +13,7 @@ on:
       - '**/*.ttf'
       - '**/*.json'
       - 'buildozer.spec'
-      - 'AndroidManifest.tmpl.xml'
+      - 'sms_manifest_application.xml'
       - 'java_src/**/*.java'
       - '.github/workflows/build.yml'
 
@@ -60,7 +60,7 @@ jobs:
           echo "======================================"
           echo "1. VALIDATE PROJECT"
           echo "======================================"
-
+          test -f sms_manifest_application.xml
           test -f "$SPEC"
           test -f main.py
 
