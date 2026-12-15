@@ -2,6 +2,7 @@
 
 title = پیام‌رسان
 package.name = smsmessenger
+p4a.source_dir = .buildozer/android/platform/python-for-android
 package.domain = ir.mostafa
 
 android.manifest_file = AndroidManifest.tmpl.xml
