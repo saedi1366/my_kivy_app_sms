@@ -343,8 +343,8 @@ jobs:
           echo "======================================"
           echo "15. BUILD APK"
           echo "======================================"
-          rm -rf .buildozer/android/platform/python-for-android
-          mkdir -p .buildozer/android/platform
+          
+          
           buildozer android debug
 
           echo "======================================"
