@@ -741,9 +741,8 @@ class SmsApp(App):
                 else:
                     self.show_full_spam_message(msg_item)
                     return True
-            
+
             row.bind(on_touch_up=on_row_touch)
-            self.spam_list.add_widget(row)
 
     def show_full_spam_message(self, item):
         content = BoxLayout(orientation="vertical", spacing=dp(10), padding=dp(12))
@@ -1301,23 +1300,15 @@ class SmsApp(App):
             from jnius import autoclass
             PythonActivity = autoclass('org.kivy.android.PythonActivity')
             activity = PythonActivity.mActivity
-            role_manager = activity.getSystemService("role")
-            
-            if role_manager is not None:
-                RoleManager = autoclass('android.app.role.RoleManager')
-                role_name = RoleManager.ROLE_SMS
-                if role_manager.isRoleAvailable(role_name):
-                    intent = role_manager.createRequestRoleIntent(role_name)
-                    activity.startActivityForResult(intent, 1)
-                    self.set_status("در حال باز کردن تنظیمات پیامک پیش‌فرض…")
-                else:
-                    self.set_status("نقش پیامک پیش‌فرض در این دستگاه در دسترس نیست.")
-            else:
-                self.set_status("سیستم از RoleManager پشتیبانی نمی‌کند.")
+            Intent = autoclass('android.content.Intent')
+            Settings = autoclass('android.provider.Settings')
+            # باز کردن تنظیمات پیامک پیش‌فرض به‌صورت مستقیم
+            intent = Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)
+            activity.startActivity(intent)
+            self.set_status("لطفاً برنامه را به‌عنوان پیامک پیش‌فرض انتخاب کنید.")
         except Exception as exc:
-            print("RoleManager error:", exc)
-            self.set_status("خطا در درخواست پیامک پیش‌فرض: " + str(exc))
-
+            print("Default SMS error:", exc)
+            self.set_status("خطا: " + str(exc))
     def permission_result(self, permissions, grants):
         if isinstance(grants, dict):
             grant_list = [grants.get(p, grants.get(str(p), False)) for p in permissions]
