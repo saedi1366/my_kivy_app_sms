@@ -1,27 +1,6 @@
 
 <application xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <activity
-        android:name="org.kivy.android.PythonActivity"
-        android:exported="true">
-
-        <intent-filter>
-            <action android:name="android.intent.action.SENDTO" />
-            <category android:name="android.intent.category.DEFAULT" />
-            <data android:scheme="smsto" />
-        </intent-filter>
-
-        <intent-filter>
-            <action android:name="android.intent.action.SENDTO" />
-            <category android:name="android.intent.category.DEFAULT" />
-            <category android:name="android.intent.category.BROWSABLE" />
-            <data android:scheme="sms" />
-            <data android:scheme="mms" />
-            <data android:scheme="mmsto" />
-        </intent-filter>
-
-    </activity>
-
     <receiver
         android:name="ir.mostafa.smsmessenger.SmsReceiver"
         android:exported="true"
