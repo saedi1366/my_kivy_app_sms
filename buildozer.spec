@@ -1,3 +1,4 @@
+```ini
 [app]
 
 title = پیام‌رسان
@@ -18,7 +19,7 @@ requirements = python3==3.10.14,hostpython3==3.10.14,kivy==2.3.0,arabic-reshaper
 orientation = portrait
 fullscreen = 0
 
-android.permissions = READ_SMS, RECEIVE_SMS, SEND_SMS, READ_CONTACTS, READ_PHONE_STATE, POST_NOTIFICATIONS
+android.permissions = READ_SMS, RECEIVE_SMS, SEND_SMS, RECEIVE_MMS, RECEIVE_WAP_PUSH, READ_CONTACTS, POST_NOTIFICATIONS
 
 android.api = 35
 android.minapi = 21
@@ -33,3 +34,4 @@ android.accept_sdk_license = True
 
 log_level = 2
 warn_on_root = 0
+```
