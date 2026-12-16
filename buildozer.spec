@@ -19,7 +19,7 @@ requirements = python3==3.10.14,hostpython3==3.10.14,kivy==2.3.0,arabic-reshaper
 orientation = portrait
 fullscreen = 0
 
-android.permissions = READ_SMS, RECEIVE_SMS, SEND_SMS, RECEIVE_MMS, RECEIVE_WAP_PUSH, READ_CONTACTS, POST_NOTIFICATIONS
+android.permissions = READ_SMS, WRITE_SMS, RECEIVE_SMS, SEND_SMS, RECEIVE_MMS, RECEIVE_WAP_PUSH, READ_CONTACTS, POST_NOTIFICATIONS
 
 android.api = 35
 android.minapi = 21
