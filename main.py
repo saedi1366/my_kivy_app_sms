@@ -18,19 +18,6 @@ from kivy.uix.scrollview import ScrollView
 from kivy.uix.screenmanager import ScreenManager, Screen, SlideTransition
 from kivy.uix.widget import Widget
 from kivy.uix.popup import Popup
-EMOJI_FONT_PATH = os.path.join(BASE_DIR, 'NotoColorEmoji.ttf')
-EMOJI_FONT = 'Roboto'
-
-try:
-    if os.path.isfile(EMOJI_FONT_PATH):
-        LabelBase.register(
-            name='NotoEmoji',
-            fn_regular=EMOJI_FONT_PATH
-        )
-        EMOJI_FONT = 'NotoEmoji'
-        print('Emoji font registered successfully')
-except Exception as exc:
-    print('Emoji font registration error:', exc)
 
 try:
     from kivy.uix.actionbar import ActionButton
@@ -101,6 +88,46 @@ def safe_timestamp(value):
         v=float(value or 0)
         return int(v) if v==v and abs(v)!=float('inf') else 0
     except (ValueError,TypeError,OverflowError): return 0
+
+# تبلیغات فقط در حافظه داخلی برنامه ۷۲ ساعت نگهداری می‌شوند.
+SPAM_RETENTION_SECONDS = 72 * 60 * 60
+
+def timestamp_seconds(value):
+    try:
+        stamp = float(value or 0)
+        if stamp != stamp or abs(stamp) == float('inf') or stamp <= 0:
+            return 0
+        # تاریخ‌های ContentResolver و SmsMessage معمولاً میلی‌ثانیه‌ای هستند.
+        if stamp > 10**11:
+            stamp /= 1000.0
+        return int(stamp)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+def is_expired_spam(item, now=None, keywords_lower=None):
+    if not is_message_spam(item, keywords_lower):
+        return False
+    stamp = timestamp_seconds(item.get('time'))
+    if not stamp:
+        # زمان نامعتبر را حذف نمی‌کنیم تا پیام سالم اشتباهی از دست نرود.
+        return False
+    current = int(time.time()) if now is None else int(now)
+    return stamp <= current - SPAM_RETENTION_SECONDS
+
+def prune_expired_spam(items, now=None, keywords_lower=None):
+    kept = []
+    removed_ids = set()
+    removed_count = 0
+    for item in items:
+        if isinstance(item, dict) and is_expired_spam(item, now, keywords_lower):
+            try:
+                removed_ids.add(message_id(item))
+            except Exception:
+                pass
+            removed_count += 1
+        else:
+            kept.append(item)
+    return kept, removed_ids, removed_count
 def _message_id_raw(number,timestamp,body):
     raw=f'{canonical_address(number)}|{safe_timestamp(timestamp)}|{body}'
     return hashlib.sha256(raw.encode('utf-8')).hexdigest()
@@ -124,6 +151,9 @@ def is_spam_body(body,keywords_lower=None):
     return bool(s) and any(w and w in s for w in keywords_lower)
 def is_message_spam(item, keywords_lower=None):
     if not isinstance(item, dict):
+        return False
+    # پیام‌های ارسالی کاربر نباید صرفاً به‌خاطر داشتن واژه تبلیغاتی حذف شوند.
+    if item.get('type') == 'sent':
         return False
     if item.get('spam'):
         return True
@@ -188,6 +218,12 @@ def load_data():
         for m in msgs:
             m.pop('_id', None)
 
+        # پاک‌سازی هنگام شروع؛ پیامک‌های عادی و پیام‌های با زمان نامعتبر حفظ می‌شوند.
+        keywords_for_cleanup = [str(w).lower() for w in words if w]
+        msgs, expired_spam_ids, expired_spam_count = prune_expired_spam(
+            msgs, keywords_lower=keywords_for_cleanup
+        )
+
         ph = data.get('password_hash')
         ps = data.get('password_salt')
         legacy = data.get('password')
@@ -235,6 +271,9 @@ def load_data():
         deleted_messages = _valid_string_set(
             data.get('deleted_message_ids', [])
         )
+        # شناسه‌های حذف دستی تبلیغاتی که اکنون از بازه ۷۲ ساعت خارج شده‌اند
+        # دیگر لازم نیستند؛ همگام‌سازی هم تبلیغات قدیمی را بر اساس سن رد می‌کند.
+        deleted_spam.difference_update(expired_spam_ids)
 
         migrate_password = False
 
@@ -263,9 +302,9 @@ def load_data():
                 PASSWORD_SALT = None
                 NEED_SET_PASSWORD = True
 
-        if migrate_password:
+        if migrate_password or expired_spam_count:
             if not save_data():
-                print('Warning: Password migration save failed')
+                print('Warning: Startup data cleanup/save failed')
 
     except Exception as exc:
         print('Load error:', exc)
@@ -462,14 +501,23 @@ class SmsApp(App):
                         safe_timestamp(p[1])
                     ))
 
-            if parsed:
-                Clock.schedule_once(
-                    lambda dt, x=parsed: self._handle_incoming_sms(x),
-                    0
-                )
+            if not parsed:
+                return
 
-            # پاک‌کردن پیام‌های معوق پس از آماده‌شدن برای پردازش
-            prefs.edit().putString('pending', '').apply()
+            def process_pending(_dt, batch=parsed, snapshot=pending):
+                try:
+                    processed = self._handle_incoming_sms(batch)
+                    if processed is False:
+                        return
+                    # فقط وقتی صف از زمان خواندن تغییر نکرده باشد پاکش کن؛
+                    # پیام تازه‌ای که هم‌زمان رسیده نباید از بین برود.
+                    current = str(prefs.getString('pending', '') or '')
+                    if current == snapshot:
+                        prefs.edit().putString('pending', '').commit()
+                except Exception:
+                    print('Java bridge processing:', traceback.format_exc())
+
+            Clock.schedule_once(process_pending, 0)
 
         except Exception:
             print('Java bridge:', traceback.format_exc())
@@ -482,6 +530,7 @@ class SmsApp(App):
         self.home=HomeScreen(name='home'); self.chat=ChatScreen(name='chat'); self.contacts_screen=ContactsScreen(name='contacts'); self.settings_screen=SettingsScreen(name='settings'); self.spam_screen=SpamScreen(name='spam'); self.blocked_screen=BlockedScreen(name='blocked')
         for s in (self.home,self.chat,self.contacts_screen,self.settings_screen,self.spam_screen,self.blocked_screen):self.screen_manager.add_widget(s)
         self.spam_selected_ids=set(); self.spam_selection_mode=False; self._send_in_progress=False; self._last_send_signature=''; self._last_send_time=0.0; self._conv_search_event=None; self._contact_search_event=None; self._contact_name_cache={}; self._build_contact_name_cache()
+        self._spam_cleanup_running = False
         self.build_home()
         self.build_chat()
         self.build_contacts()
@@ -491,9 +540,51 @@ class SmsApp(App):
         Window.bind(on_request_close=self.on_request_close,on_keyboard=self.on_keyboard)
         Clock.schedule_once(lambda dt:self.refresh_conversations(),.1)
         Clock.schedule_once(lambda dt:self.start_java_sms_bridge(),1.0)
+        # در زمان اجرای طولانی برنامه نیز هر ساعت تبلیغات منقضی پاک می‌شوند.
+        Clock.schedule_once(self._schedule_spam_cleanup, 5)
+        Clock.schedule_interval(self._schedule_spam_cleanup, 600)
         if NEED_SET_PASSWORD:
             Clock.schedule_once(lambda dt:self.force_set_password(),0.2)
         return self.screen_manager
+
+    def _schedule_spam_cleanup(self, *_):
+        if getattr(self, '_spam_cleanup_running', False):
+            return
+        self._spam_cleanup_running = True
+        threading.Thread(target=self._spam_cleanup_worker, daemon=True).start()
+
+    def _spam_cleanup_worker(self):
+        changed = False
+        try:
+            with _DATA_LOCK:
+                old_messages = list(MESSAGES)
+                words = [str(w).lower() for w in SPAM_KEYWORDS if w]
+                kept, expired_ids, removed_count = prune_expired_spam(
+                    MESSAGES, keywords_lower=words
+                )
+                if removed_count:
+                    old_deleted_spam = set(DELETED_SPAM_IDS)
+                    MESSAGES[:] = kept
+                    # شناسه‌های این تبلیغات دیگر لازم نیستند؛ Provider هم موارد
+                    # قدیمی را در load_sms_android دوباره وارد نمی‌کند.
+                    DELETED_SPAM_IDS.difference_update(expired_ids)
+                    if not save_data():
+                        MESSAGES[:] = old_messages
+                        DELETED_SPAM_IDS.clear()
+                        DELETED_SPAM_IDS.update(old_deleted_spam)
+                    else:
+                        changed = True
+            if changed:
+                def update_views(_dt):
+                    self.spam_selected_ids.difference_update(expired_ids)
+                    if self.screen_manager.current == 'spam':
+                        self.refresh_spam_view()
+                    self.refresh_conversations()
+                Clock.schedule_once(update_views, 0)
+        except Exception:
+            print('Spam cleanup error:', traceback.format_exc())
+        finally:
+            self._spam_cleanup_running = False
 
     def force_set_password(self, *_):
         c = BoxLayout(orientation='vertical', spacing=dp(10), padding=dp(14))
@@ -534,31 +625,7 @@ class SmsApp(App):
                 try:obj.text=fa(message)
                 except Exception:pass
     def make_scroll_list(self):
-    scroll = ScrollView(
-        do_scroll_x=False,
-        do_scroll_y=True,
-        bar_width=dp(4),
-        scroll_type=['bars', 'content'],
-        effect_cls='ScrollEffect',
-        smooth_scroll_end=10,
-        scroll_distance=dp(15),
-        scroll_timeout=250
-    )
-
-    content = BoxLayout(
-        orientation='vertical',
-        size_hint=(1, None),
-        spacing=dp(9),
-        padding=[dp(2), dp(4), dp(2), dp(12)]
-    )
-
-    content.bind(
-        minimum_height=content.setter('height')
-    )
-
-    scroll.add_widget(content)
-
-    return scroll, content
+        scroll=ScrollView(do_scroll_x=False,bar_width=dp(3),scroll_type=['bars','content']); content=BoxLayout(orientation='vertical',size_hint_y=None,spacing=dp(9),padding=[dp(2),dp(4),dp(2),dp(12)]); content.bind(minimum_height=content.setter('height')); scroll.add_widget(content); return scroll,content
     def nav_button(self,label,icon,target,active=False):
         b=ModernActionButton(icon+'\n'+label,lambda *_:self.go(target),height=dp(60)); b.size_hint_x=1; b.font_size=sp(11); b.normal_color=(0,0,0,0); b.down_color=BORDER; b.bg_color.rgba=b.normal_color; b.color=PRIMARY if active else MUTED; return b
     def go(self,screen):
@@ -657,8 +724,17 @@ class SmsApp(App):
         self.spam_list.clear_widgets()
         with _DATA_LOCK:
             words=[str(w).lower() for w in SPAM_KEYWORDS if w]
-            rows=[m for m in MESSAGES if (m.get('spam') or is_spam_body(m.get('body',''),words)) and not is_number_blocked(m.get('sender') or m.get('address')) and message_id(m) not in DELETED_SPAM_IDS and message_id(m) not in DELETED_MESSAGE_IDS]
+            rows = [
+                m for m in MESSAGES
+                if is_message_spam(m, words)
+                and not is_expired_spam(m, keywords_lower=words)
+                and not is_number_blocked(m.get('sender') or m.get('address'))
+                and message_id(m) not in DELETED_SPAM_IDS
+                and message_id(m) not in DELETED_MESSAGE_IDS
+            ]
         rows.sort(key=lambda m:safe_timestamp(m.get('time')),reverse=True)
+        visible_ids = {message_id(m) for m in rows}
+        self.spam_selected_ids.intersection_update(visible_ids)
         self.spam_status.text=fa(f'{len(rows)} پیام تبلیغاتی')
         if not rows:
             self.spam_list.add_widget(EmptyState('صندوق تبلیغات خالی است','پیام‌های شناسایی‌شده در این قسمت نمایش داده می‌شوند.',size_hint_y=None,height=dp(180)))
@@ -725,63 +801,11 @@ class SmsApp(App):
         else:
             self.show_full_spam_message(item)
         return True
-    def show_full_spam_message(self, item):
-    c = BoxLayout(
-        orientation='vertical',
-        spacing=dp(8),
-        padding=dp(12)
-    )
-
-    c.add_widget(Txt(
-        'فرستنده: ' + str(item.get('sender') or item.get('address', '')),
-        size=sp(12),
-        bold=True,
-        color=PRIMARY,
-        shorten=False
-    ))
-
-    c.add_widget(Txt(
-        'زمان: ' + format_time(item.get('time'), True),
-        size=sp(10),
-        color=MUTED,
-        shorten=False
-    ))
-
-    sc = ScrollView(
-        do_scroll_x=False,
-        do_scroll_y=True,
-        bar_width=dp(4),
-        scroll_type=['bars', 'content']
-    )
-
-    label = Txt(
-        str(item.get('body', '')),
-        size=sp(14),
-        color=INK,
-        shorten=False,
-        size_hint_y=None
-    )
-
-    label._unbounded_text_height = True
-
-    def fit(*_):
-        label.text_size = (max(dp(100), sc.width - dp(24)), None)
-        label.height = max(dp(24), label.texture_size[1] + dp(12))
-
-    sc.bind(width=fit)
-    label.bind(texture_size=fit)
-
-    sc.add_widget(label)
-    c.add_widget(sc)
-
-    p = Popup(
-        title='متن کامل پیام',
-        content=c,
-        size_hint=(.92, .82)
-    )
-
-    p.bind(on_open=lambda *_: fit())
-    p.open()
+    def show_full_spam_message(self,item):
+        c=BoxLayout(orientation='vertical',spacing=dp(8),padding=dp(12));c.add_widget(Txt('فرستنده: '+str(item.get('sender') or item.get('address','')),size=sp(12),bold=True,color=PRIMARY,shorten=False));c.add_widget(Txt('زمان: '+format_time(item.get('time'),True),size=sp(10),color=MUTED,shorten=False))
+        sc=ScrollView(do_scroll_x=False); label=Txt(str(item.get('body','')),size=sp(14),color=INK,shorten=False,size_hint_y=None); label._unbounded_text_height=True
+        def fit(*_):label.text_size=(max(dp(100),sc.width-dp(24)),None);label.height=max(dp(24),label.texture_size[1]+dp(12))
+        sc.bind(width=lambda *_:fit());label.bind(texture_size=lambda *_:fit());sc.add_widget(label);c.add_widget(sc);p=Popup(title='متن کامل پیام',content=c,size_hint=(.92,.82));p.open()
     def toggle_spam_selection(self,*_):
         self.spam_selection_mode=not self.spam_selection_mode
         if not self.spam_selection_mode:self.spam_selected_ids.clear()
@@ -1093,86 +1117,33 @@ class SmsApp(App):
     def manual_number_dialog(self,*_):
         self.current_number='';self.current_name='شماره جدید';self.recipient_bar.height=dp(50);self.chat_recipient.text='';self.chat_title.text=fa('شماره جدید');self.chat_messages.clear_widgets();self.chat_messages.add_widget(EmptyState('شروع گفتگو','شماره تلفن را در کادر بالا وارد کنید.',size_hint_y=None,height=dp(220)));self.screen_manager.current='chat';self.chat_input.hint_text=fa('شماره تلفن را وارد کنید و پیام خود را بنویسید')
     def refresh_settings_view(self):
-    if not hasattr(self, 'settings_content'):
-        return
-
-    self.settings_content.clear_widgets()
-
-    self.settings_status = Txt(
-        '',
-        size=sp(11),
-        color=GREEN,
-        size_hint_y=None,
-        height=dp(26)
-    )
-    self.settings_content.add_widget(self.settings_status)
-
-    if not self.settings_unlocked:
-        self.settings_content.add_widget(Txt(
-            'برای مدیریت فیلتر پیامک، رمز عبور را وارد کنید.',
-            size=sp(13),
-            color=MUTED,
-            size_hint_y=None,
-            height=dp(42)
-        ))
-
-        self.password_input = Field('رمز عبور')
-        self.password_input.password = True
-        self.settings_content.add_widget(self.password_input)
-
-        self.settings_content.add_widget(
-            ModernActionButton('ورود به تنظیمات', self.unlock_settings, primary=True)
-        )
-        return
-
-    self.settings_content.add_widget(Txt(
-        'مدیریت کلمات تبلیغاتی',
-        size=sp(16),
-        bold=True,
-        size_hint_y=None,
-        height=dp(34)
-    ))
-
-    self.settings_content.add_widget(
-        ModernActionButton('پیام‌های تبلیغاتی', self.open_spam_screen, primary=True)
-    )
-
-    self.settings_content.add_widget(
-        ModernActionButton('شماره‌های مسدودشده', lambda *_: self.go('blocked'))
-    )
-
-    self.keyword_input = Field('کلمه یا عبارت جدید')
-    self.settings_content.add_widget(self.keyword_input)
-
-    self.settings_content.add_widget(
-        ModernActionButton('＋ افزودن کلمه', self.add_keyword, primary=True)
-    )
-
-    sc, self.keyword_list = self.make_scroll_list()
-
-    sc.size_hint = (1, None)
-    sc.height = dp(170)
-
-    # ارتفاع اسکرول ثابت می‌ماند؛ محتوای داخلی خودش بزرگ می‌شود.
-    self.settings_content.add_widget(sc)
-
-    self.settings_content.add_widget(
-        ModernActionButton('تغییر رمز عبور', self.open_change_password)
-    )
-
-    self.settings_content.add_widget(
-        ModernActionButton(
-            'تنظیم به عنوان پیامک پیش‌فرض',
-            self.request_default_sms_role,
-            primary=True
-        )
-    )
-
-    self.settings_content.add_widget(
-        ModernActionButton('قفل کردن تنظیمات', self.lock_settings)
-    )
-
-    self.refresh_keywords()
+        if not hasattr(self, 'settings_content'):
+            return
+        self.settings_content.clear_widgets()
+        self.settings_status = Txt('',size=sp(11),color=GREEN,size_hint_y=None,height=dp(26))
+        self.settings_content.add_widget(self.settings_status)
+        if not self.settings_unlocked:
+            self.settings_content.add_widget(Txt('برای مدیریت فیلتر پیامک، رمز عبور را وارد کنید.',size=sp(13),color=MUTED,size_hint_y=None,height=dp(42)))
+            self.password_input = Field('رمز عبور'); self.password_input.password = True
+            self.settings_content.add_widget(self.password_input)
+            self.settings_content.add_widget(ModernActionButton('ورود به تنظیمات',self.unlock_settings,primary=True))
+            return
+        self.settings_content.add_widget(Txt('مدیریت کلمات تبلیغاتی',size=sp(16),bold=True,size_hint_y=None,height=dp(34)))
+        self.settings_content.add_widget(ModernActionButton('پیام‌های تبلیغاتی',self.open_spam_screen,primary=True))
+        self.settings_content.add_widget(ModernActionButton('شماره‌های مسدودشده',lambda *_: self.go('blocked')))
+        self.keyword_input = Field('کلمه یا عبارت جدید')
+        self.settings_content.add_widget(self.keyword_input)
+        self.settings_content.add_widget(ModernActionButton('＋ افزودن کلمه',self.add_keyword,primary=True))
+        sc, self.keyword_list = self.make_scroll_list()
+        # ارتفاع اسکرول را بر اساس محتوا تنظیم می‌کنیم اما داخل اسکرول اصلی settings_scroll قرار می‌گیرد
+        sc.size_hint_y = None
+        sc.height = dp(150)  # ارتفاع محدود تا اسکرول داخلی داشته باشیم
+        # ارتفاع فهرست محتوا در make_scroll_list مدیریت می‌شود؛ ارتفاع ScrollView ثابت می‌ماند.
+        self.settings_content.add_widget(sc)
+        self.settings_content.add_widget(ModernActionButton('تغییر رمز عبور',self.open_change_password))
+        self.settings_content.add_widget(ModernActionButton('تنظیم به عنوان پیامک پیش‌فرض',self.request_default_sms_role,primary=True))
+        self.settings_content.add_widget(ModernActionButton('قفل کردن تنظیمات',self.lock_settings))
+        self.refresh_keywords()
     def unlock_settings(self,*_):
         if NEED_SET_PASSWORD:self.force_set_password();return
         if not self.password_input.text.strip():self.set_status('رمز عبور را وارد کنید.');return
@@ -1288,6 +1259,7 @@ class SmsApp(App):
                 k = (canonical_address(m.get('sender') or m.get('address')), str(m.get('body', '')), safe_timestamp(m.get('time')))
                 existing.setdefault(k, []).append(m)
             loaded = []
+            loaded_ids = set()
             provider_keys = set()
             if cursor:
                 ai = cursor.getColumnIndex('address'); bi = cursor.getColumnIndex('body'); di = cursor.getColumnIndex('date'); ti = cursor.getColumnIndex('type')
@@ -1311,17 +1283,35 @@ class SmsApp(App):
                     else:
                         item = {'sender': canon, 'body': body, 'time': date, 'type': 'sent' if sent else 'received'}
                     item['spam'] = (not sent and any(w and w in body.lower() for w in keywords))
+                    # پیام تبلیغاتی قدیمی در صندوق اندروید باقی می‌ماند، اما وارد
+                    # فایل داخلی برنامه نمی‌شود.
+                    if is_expired_spam(item, keywords_lower=keywords):
+                        continue
                     ident = message_id(item)
                     cleared_ts = cleared.get(canon)
-                    if ident in deleted_spam or ident in deleted_all: continue
-                    if (cleared_ts is not None and safe_timestamp(date) <= cleared_ts): continue
-                    loaded.append(item); provider_keys.add(k)
+                    provider_keys.add(k)
+                    if ident in deleted_spam or ident in deleted_all:
+                        continue
+                    if cleared_ts is not None and safe_timestamp(date) <= cleared_ts:
+                        continue
+                    if ident in loaded_ids:
+                        continue
+                    loaded_ids.add(ident)
+                    loaded.append(item)
             for m in existing_messages:
                 k = (canonical_address(m.get('sender') or m.get('address')), str(m.get('body', '')), safe_timestamp(m.get('time')))
-                ident = message_id(m); canon = canonical_address(m.get('sender') or m.get('address')); cleared_ts = cleared.get(canon)
-                if ident in deleted_spam or ident in deleted_all: continue
-                if (cleared_ts is not None and safe_timestamp(m.get('time')) <= cleared_ts): continue
-                if k in provider_keys: continue
+                ident = message_id(m)
+                canon = canonical_address(m.get('sender') or m.get('address'))
+                cleared_ts = cleared.get(canon)
+                if is_expired_spam(m, keywords_lower=keywords):
+                    continue
+                if ident in deleted_spam or ident in deleted_all:
+                    continue
+                if cleared_ts is not None and safe_timestamp(m.get('time')) <= cleared_ts:
+                    continue
+                if k in provider_keys or ident in loaded_ids:
+                    continue
+                loaded_ids.add(ident)
                 loaded.append(m)
             loaded.sort(key=lambda m: safe_timestamp(m.get('time')))
             with _DATA_LOCK:
@@ -1349,192 +1339,59 @@ class SmsApp(App):
             if cursor:
                 try: cursor.close()
                 except Exception: pass
-    
-    
-    def _request_sms_permissions_if_default(self):
-        if platform != 'android' or not ANDROID_READY:
-            return
-    
-        try:
-            if getattr(self, '_sms_permissions_requested', False):
-                return
-    
-            required = [
-                Permission.READ_SMS,
-                Permission.RECEIVE_SMS,
-                Permission.SEND_SMS,
-                Permission.READ_CONTACTS
-            ]
-    
-            from jnius import autoclass
-            sdk = int(autoclass('android.os.Build$VERSION').SDK_INT)
-    
-            if sdk >= 33 and hasattr(Permission, 'POST_NOTIFICATIONS'):
-                required.append(Permission.POST_NOTIFICATIONS)
-    
-            self._sms_permissions_requested = True
-    
-            request_permissions(required, self.permission_result)
-    
-            Clock.schedule_once(
-                lambda dt: self.start_java_sms_bridge(), 0.5
-            )
-    
-        except Exception as exc:
-            self._sms_permissions_requested = False
-            self.set_status('خطای درخواست مجوز: ' + str(exc))
-            print(traceback.format_exc())
-    
-        
-        
     def on_start(self):
-    if platform != 'android':
-        self.set_status('پیش‌نمایش آماده است؛ امکانات پیامک در اندروید فعال می‌شوند.')
-        return
-
-    if not ANDROID_READY:
-        self.set_status('اتصال اندروید آماده نشد: ' + android_import_error)
-        return
-
-    try:
-        required = [
-            Permission.READ_SMS,
-            Permission.RECEIVE_SMS,
-            Permission.SEND_SMS,
-            Permission.READ_CONTACTS
-        ]
-
-        sdk = int(__import__('jnius').autoclass(
-            'android.os.Build$VERSION'
-        ).SDK_INT)
-
-        if sdk >= 33 and hasattr(Permission, 'POST_NOTIFICATIONS'):
-            required.append(Permission.POST_NOTIFICATIONS)
-
-        request_permissions(required, self.permission_result)
-        Clock.schedule_once(
-            lambda dt: self.start_java_sms_bridge(), 0.5
-        )
-
-    except Exception as exc:
-        self.set_status('خطای درخواست مجوز: ' + str(exc))
-    
-    
-    def on_resume(self):
-        if platform == 'android' and ANDROID_READY:
-            Clock.schedule_once(
-                lambda dt: self._request_sms_permissions_if_default(), 0.5
-            )
-        return True
-
-    
-    def request_default_sms_role(self, *_):
-        if platform != 'android':
-            self.set_status('این قابلیت فقط در اندروید فعال است.')
-            return
-    
+        if platform!='android':self.set_status('پیش‌نمایش آماده است؛ امکانات پیامک در اندروید فعال می‌شوند.');return
+        if not ANDROID_READY:self.set_status('اتصال اندروید آماده نشد: '+android_import_error);return
+        try:
+            required=[Permission.READ_SMS,Permission.RECEIVE_SMS,Permission.SEND_SMS,Permission.READ_CONTACTS]
+            try:
+                sdk=int(__import__('jnius').autoclass('android.os.Build$VERSION').SDK_INT)
+                if sdk>=33 and hasattr(Permission,'POST_NOTIFICATIONS'):required.append(Permission.POST_NOTIFICATIONS)
+            except Exception:pass
+            request_permissions(required,self.permission_result)
+            Clock.schedule_once(lambda dt:self.start_java_sms_bridge(),0.5)
+        except Exception as exc:self.set_status('خطای درخواست مجوز: '+str(exc))
+    def request_default_sms_role(self,*_):
+        if platform!='android':self.set_status('این قابلیت فقط در اندروید فعال است.');return
         try:
             from jnius import autoclass
-    
-            activity = autoclass(
-                'org.kivy.android.PythonActivity'
-            ).mActivity
-    
-            sdk = int(
-                autoclass('android.os.Build$VERSION').SDK_INT
-            )
-    
-            if sdk >= 29:
-                RM = autoclass('android.app.role.RoleManager')
-                rm = activity.getSystemService('role')
-    
-                if rm is None or not rm.isRoleAvailable(RM.ROLE_SMS):
-                    self.set_status('نقش پیامک در این دستگاه در دسترس نیست.')
-                    return
-    
-                if rm.isRoleHeld(RM.ROLE_SMS):
-                    self.set_status('این برنامه هم‌اکنون پیامک پیش‌فرض است.')
-                    return
-    
-                intent = rm.createRequestRoleIntent(RM.ROLE_SMS)
-                activity.startActivityForResult(intent, 7412)
-    
-                self.set_status(
-                    'پنجره انتخاب برنامه پیامک باید نمایش داده شود.'
-                )
-    
+            a=autoclass('org.kivy.android.PythonActivity').mActivity;sdk=int(autoclass('android.os.Build$VERSION').SDK_INT)
+            if sdk>=29:
+                RM=autoclass('android.app.role.RoleManager');rm=a.getSystemService('role')
+                if not rm or not rm.isRoleAvailable(RM.ROLE_SMS):self.set_status('نقش پیامک در این دستگاه در دسترس نیست.');return
+                if rm.isRoleHeld(RM.ROLE_SMS):self.set_status('این برنامه هم‌اکنون پیامک پیش‌فرض است.');return
+                a.startActivityForResult(rm.createRequestRoleIntent(RM.ROLE_SMS),7412)
             else:
-                Intent = autoclass('android.content.Intent')
-                intent = Intent(
-                    'android.provider.Telephony.ACTION_CHANGE_DEFAULT'
-                )
-                intent.putExtra('package', activity.getPackageName())
-                activity.startActivity(intent)
-    
-                self.set_status('درخواست انتخاب برنامه پیامک ارسال شد.')
-    
-        except Exception as exc:
-            self.set_status('خطا در درخواست پیامک پیش‌فرض: ' + str(exc))
-            print(traceback.format_exc())
-
-    def permission_result(self, permissions, grants):
-        if isinstance(grants, dict):
-            grant_list = [
-                grants.get(p, grants.get(str(p), False))
-                for p in permissions
-            ]
+                Intent=autoclass('android.content.Intent');intent=Intent('android.provider.Telephony.ACTION_CHANGE_DEFAULT');intent.putExtra('package',a.getPackageName());a.startActivity(intent)
+            self.set_status('درخواست انتخاب پیامک پیش‌فرض ثبت شد.')
+        except Exception as exc:self.set_status('خطا در درخواست پیامک پیش‌فرض: '+str(exc))
+    def permission_result(self,permissions,grants):
+        if isinstance(grants,dict):grant_list=[grants.get(p,grants.get(str(p),False)) for p in permissions]
         else:
-            try:
-                grant_list = list(grants)
-            except Exception:
-                grant_list = []
-    
-        grant_list += [False] * max(0, len(permissions) - len(grant_list))
-    
-        critical = {
-            Permission.READ_SMS,
-            Permission.RECEIVE_SMS,
-            Permission.SEND_SMS
+            try:grant_list=list(grants)
+            except Exception:grant_list=[]
+        grant_list += ([False] * max(0, len(permissions) - len(grant_list)))
+        critical = {Permission.READ_SMS, Permission.RECEIVE_SMS, Permission.SEND_SMS}
+        granted_by_permission = {
+            p: bool(g) for p, g in zip(permissions, grant_list)
         }
-    
-        sms_ok = all(
-            bool(g) for p, g in zip(permissions, grant_list)
-            if p in critical
-        )
-    
-        contact_ok = all(
-            bool(g) for p, g in zip(permissions, grant_list)
-            if p == Permission.READ_CONTACTS
-        )
-    
-        self._sms_permissions_requested = False
-        self.permission_ready = sms_ok
-    
-        if not sms_ok:
-            self.set_status(
-                'مجوزهای پیامک فعال نیستند؛ از تنظیمات گوشی آن‌ها را بررسی کنید.'
-            )
+        missing_critical = critical.difference(granted_by_permission)
+        denied_critical = {
+            p for p in critical
+            if p in granted_by_permission and not granted_by_permission[p]
+        }
+        if missing_critical or denied_critical:
+            self.permission_ready = False
+            self.set_status('برای خواندن و ارسال پیامک، همه مجوزهای پیامک را فعال کنید.')
             return
-    
+        contact_ok = bool(granted_by_permission.get(Permission.READ_CONTACTS, False))
+        self.permission_ready=True
         if contact_ok:
             self.set_status('مجوزها تأیید شدند؛ در حال خواندن پیام‌ها و مخاطبین…')
-            threading.Thread(
-                target=self.load_contacts_android,
-                daemon=True
-            ).start()
+            threading.Thread(target=self.load_contacts_android,daemon=True).start()
         else:
-            self.set_status(
-                'مجوز مخاطبین فعال نیست؛ پیام‌ها خوانده می‌شوند.'
-            )
-    
-        threading.Thread(
-            target=self.load_sms_android,
-            daemon=True
-        ).start()
-    
-        Clock.schedule_once(lambda dt: self.start_receiver(), 2)
-        Clock.schedule_once(lambda dt: self.start_java_sms_bridge(), 3)
-
+            self.set_status('مجوز مخاطبین فعال نیست؛ پیام‌ها خوانده می‌شوند اما مخاطبین نمایش داده نمی‌شوند.')
+        threading.Thread(target=self.load_sms_android,daemon=True).start();Clock.schedule_once(lambda dt:self.start_receiver(),2);Clock.schedule_once(lambda dt:self.start_java_sms_bridge(),3)
     def start_receiver(self):
         if not ANDROID_READY or self.receiver_started:return
         if self._is_default_sms_app():
@@ -1596,6 +1453,8 @@ class SmsApp(App):
                 canon = canonical_address(sender)
                 spam = is_spam_body(body, keywords)
                 item = {'sender': canon, 'body': body, 'time': safe_timestamp(ts), 'type': 'received', 'spam': spam}
+                if is_expired_spam(item, keywords_lower=keywords):
+                    continue
                 ident = message_id(item)
                 if (ident in existing or ident in DELETED_SPAM_IDS or ident in DELETED_MESSAGE_IDS): continue
                 cleared_ts = CLEARED_CONVERSATIONS.get(canon)
@@ -1604,7 +1463,8 @@ class SmsApp(App):
                     CLEARED_CONVERSATIONS.pop(canon, None)
                 if canon in HIDDEN_CONVERSATIONS: HIDDEN_CONVERSATIONS.discard(canon)
                 MESSAGES.append(item); existing.add(ident); changed = True; any_spam = any_spam or spam
-            if not changed: return
+            if not changed:
+                return True
         if not save_data():
             with _DATA_LOCK:
                 MESSAGES[:] = old_messages
@@ -1613,21 +1473,26 @@ class SmsApp(App):
                 DELETED_SPAM_IDS.clear(); DELETED_SPAM_IDS.update(old_spam)
                 HIDDEN_CONVERSATIONS.clear(); HIDDEN_CONVERSATIONS.update(old_hidden)
             self.set_status('ذخیره پیامک جدید ناموفق بود.')
-            return
+            return False
         if any_spam:
             self.set_status('پیام تبلیغاتی در بخش پیام‌های فیلترشده ذخیره شد.')
             if self.screen_manager.current == 'spam': self.refresh_spam_view()
         self.refresh_conversations()
         if (self.screen_manager.current == 'chat' and any(canonical_address(s) == canonical_address(self.current_number) for s, _, _ in parsed_items)):
             self.refresh_chat_messages()
+        return True
     def on_pause(self):return True
     def on_resume(self):
-        if platform!='android' or not self.permission_ready:return
+        if platform != 'android' or not self.permission_ready:
+            return True
         try:
             if self._is_default_sms_app():self.stop_receiver();self.set_status('پیام‌رسان، برنامه پیامک پیش‌فرض است.')
             else:self.start_receiver()
-            Clock.schedule_once(lambda dt:self.start_java_sms_bridge(),.5);threading.Thread(target=self.load_sms_android,daemon=True).start()
-        except Exception as exc:self.set_status('خطا هنگام بازگشت به برنامه: '+str(exc))
+            Clock.schedule_once(lambda dt:self.start_java_sms_bridge(),.5)
+            threading.Thread(target=self.load_sms_android, daemon=True).start()
+        except Exception as exc:
+            self.set_status('خطا هنگام بازگشت به برنامه: ' + str(exc))
+        return True
     def on_stop(self):
         self.stop_receiver()
         try:Window.unbind(on_request_close=self.on_request_close,on_keyboard=self.on_keyboard)
