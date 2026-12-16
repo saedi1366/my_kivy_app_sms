@@ -521,7 +521,31 @@ class SmsApp(App):
                 try:obj.text=fa(message)
                 except Exception:pass
     def make_scroll_list(self):
-        scroll=ScrollView(do_scroll_x=False,bar_width=dp(3),scroll_type=['bars','content']); content=BoxLayout(orientation='vertical',size_hint_y=None,spacing=dp(9),padding=[dp(2),dp(4),dp(2),dp(12)]); content.bind(minimum_height=content.setter('height')); scroll.add_widget(content); return scroll,content
+    scroll = ScrollView(
+        do_scroll_x=False,
+        do_scroll_y=True,
+        bar_width=dp(4),
+        scroll_type=['bars', 'content'],
+        effect_cls='ScrollEffect',
+        smooth_scroll_end=10,
+        scroll_distance=dp(15),
+        scroll_timeout=250
+    )
+
+    content = BoxLayout(
+        orientation='vertical',
+        size_hint=(1, None),
+        spacing=dp(9),
+        padding=[dp(2), dp(4), dp(2), dp(12)]
+    )
+
+    content.bind(
+        minimum_height=content.setter('height')
+    )
+
+    scroll.add_widget(content)
+
+    return scroll, content
     def nav_button(self,label,icon,target,active=False):
         b=ModernActionButton(icon+'\n'+label,lambda *_:self.go(target),height=dp(60)); b.size_hint_x=1; b.font_size=sp(11); b.normal_color=(0,0,0,0); b.down_color=BORDER; b.bg_color.rgba=b.normal_color; b.color=PRIMARY if active else MUTED; return b
     def go(self,screen):
@@ -688,11 +712,63 @@ class SmsApp(App):
         else:
             self.show_full_spam_message(item)
         return True
-    def show_full_spam_message(self,item):
-        c=BoxLayout(orientation='vertical',spacing=dp(8),padding=dp(12));c.add_widget(Txt('فرستنده: '+str(item.get('sender') or item.get('address','')),size=sp(12),bold=True,color=PRIMARY,shorten=False));c.add_widget(Txt('زمان: '+format_time(item.get('time'),True),size=sp(10),color=MUTED,shorten=False))
-        sc=ScrollView(do_scroll_x=False); label=Txt(str(item.get('body','')),size=sp(14),color=INK,shorten=False,size_hint_y=None); label._unbounded_text_height=True
-        def fit(*_):label.text_size=(max(dp(100),sc.width-dp(24)),None);label.height=max(dp(24),label.texture_size[1]+dp(12))
-        sc.bind(width=lambda *_:fit());label.bind(texture_size=lambda *_:fit());sc.add_widget(label);c.add_widget(sc);p=Popup(title='متن کامل پیام',content=c,size_hint=(.92,.82));p.open()
+    def show_full_spam_message(self, item):
+    c = BoxLayout(
+        orientation='vertical',
+        spacing=dp(8),
+        padding=dp(12)
+    )
+
+    c.add_widget(Txt(
+        'فرستنده: ' + str(item.get('sender') or item.get('address', '')),
+        size=sp(12),
+        bold=True,
+        color=PRIMARY,
+        shorten=False
+    ))
+
+    c.add_widget(Txt(
+        'زمان: ' + format_time(item.get('time'), True),
+        size=sp(10),
+        color=MUTED,
+        shorten=False
+    ))
+
+    sc = ScrollView(
+        do_scroll_x=False,
+        do_scroll_y=True,
+        bar_width=dp(4),
+        scroll_type=['bars', 'content']
+    )
+
+    label = Txt(
+        str(item.get('body', '')),
+        size=sp(14),
+        color=INK,
+        shorten=False,
+        size_hint_y=None
+    )
+
+    label._unbounded_text_height = True
+
+    def fit(*_):
+        label.text_size = (max(dp(100), sc.width - dp(24)), None)
+        label.height = max(dp(24), label.texture_size[1] + dp(12))
+
+    sc.bind(width=fit)
+    label.bind(texture_size=fit)
+
+    sc.add_widget(label)
+    c.add_widget(sc)
+
+    p = Popup(
+        title='متن کامل پیام',
+        content=c,
+        size_hint=(.92, .82)
+    )
+
+    p.bind(on_open=lambda *_: fit())
+    p.open()
     def toggle_spam_selection(self,*_):
         self.spam_selection_mode=not self.spam_selection_mode
         if not self.spam_selection_mode:self.spam_selected_ids.clear()
@@ -1004,34 +1080,86 @@ class SmsApp(App):
     def manual_number_dialog(self,*_):
         self.current_number='';self.current_name='شماره جدید';self.recipient_bar.height=dp(50);self.chat_recipient.text='';self.chat_title.text=fa('شماره جدید');self.chat_messages.clear_widgets();self.chat_messages.add_widget(EmptyState('شروع گفتگو','شماره تلفن را در کادر بالا وارد کنید.',size_hint_y=None,height=dp(220)));self.screen_manager.current='chat';self.chat_input.hint_text=fa('شماره تلفن را وارد کنید و پیام خود را بنویسید')
     def refresh_settings_view(self):
-        if not hasattr(self, 'settings_content'):
-            return
-        self.settings_content.clear_widgets()
-        self.settings_status = Txt('',size=sp(11),color=GREEN,size_hint_y=None,height=dp(26))
-        self.settings_content.add_widget(self.settings_status)
-        if not self.settings_unlocked:
-            self.settings_content.add_widget(Txt('برای مدیریت فیلتر پیامک، رمز عبور را وارد کنید.',size=sp(13),color=MUTED,size_hint_y=None,height=dp(42)))
-            self.password_input = Field('رمز عبور'); self.password_input.password = True
-            self.settings_content.add_widget(self.password_input)
-            self.settings_content.add_widget(ModernActionButton('ورود به تنظیمات',self.unlock_settings,primary=True))
-            return
-        self.settings_content.add_widget(Txt('مدیریت کلمات تبلیغاتی',size=sp(16),bold=True,size_hint_y=None,height=dp(34)))
-        self.settings_content.add_widget(ModernActionButton('پیام‌های تبلیغاتی',self.open_spam_screen,primary=True))
-        self.settings_content.add_widget(ModernActionButton('شماره‌های مسدودشده',lambda *_: self.go('blocked')))
-        self.keyword_input = Field('کلمه یا عبارت جدید')
-        self.settings_content.add_widget(self.keyword_input)
-        self.settings_content.add_widget(ModernActionButton('＋ افزودن کلمه',self.add_keyword,primary=True))
-        sc, self.keyword_list = self.make_scroll_list()
-        # ارتفاع اسکرول را بر اساس محتوا تنظیم می‌کنیم اما داخل اسکرول اصلی settings_scroll قرار می‌گیرد
-        sc.size_hint_y = None
-        sc.height = dp(150)  # ارتفاع محدود تا اسکرول داخلی داشته باشیم
-        self.keyword_list.bind(minimum_height=sc.setter('height'))
-        # حداقل ارتفاع برای اینکه اسکرول داخلی کار کند
-        self.settings_content.add_widget(sc)
-        self.settings_content.add_widget(ModernActionButton('تغییر رمز عبور',self.open_change_password))
-        self.settings_content.add_widget(ModernActionButton('تنظیم به عنوان پیامک پیش‌فرض',self.request_default_sms_role,primary=True))
-        self.settings_content.add_widget(ModernActionButton('قفل کردن تنظیمات',self.lock_settings))
-        self.refresh_keywords()
+    if not hasattr(self, 'settings_content'):
+        return
+
+    self.settings_content.clear_widgets()
+
+    self.settings_status = Txt(
+        '',
+        size=sp(11),
+        color=GREEN,
+        size_hint_y=None,
+        height=dp(26)
+    )
+    self.settings_content.add_widget(self.settings_status)
+
+    if not self.settings_unlocked:
+        self.settings_content.add_widget(Txt(
+            'برای مدیریت فیلتر پیامک، رمز عبور را وارد کنید.',
+            size=sp(13),
+            color=MUTED,
+            size_hint_y=None,
+            height=dp(42)
+        ))
+
+        self.password_input = Field('رمز عبور')
+        self.password_input.password = True
+        self.settings_content.add_widget(self.password_input)
+
+        self.settings_content.add_widget(
+            ModernActionButton('ورود به تنظیمات', self.unlock_settings, primary=True)
+        )
+        return
+
+    self.settings_content.add_widget(Txt(
+        'مدیریت کلمات تبلیغاتی',
+        size=sp(16),
+        bold=True,
+        size_hint_y=None,
+        height=dp(34)
+    ))
+
+    self.settings_content.add_widget(
+        ModernActionButton('پیام‌های تبلیغاتی', self.open_spam_screen, primary=True)
+    )
+
+    self.settings_content.add_widget(
+        ModernActionButton('شماره‌های مسدودشده', lambda *_: self.go('blocked'))
+    )
+
+    self.keyword_input = Field('کلمه یا عبارت جدید')
+    self.settings_content.add_widget(self.keyword_input)
+
+    self.settings_content.add_widget(
+        ModernActionButton('＋ افزودن کلمه', self.add_keyword, primary=True)
+    )
+
+    sc, self.keyword_list = self.make_scroll_list()
+
+    sc.size_hint = (1, None)
+    sc.height = dp(170)
+
+    # ارتفاع اسکرول ثابت می‌ماند؛ محتوای داخلی خودش بزرگ می‌شود.
+    self.settings_content.add_widget(sc)
+
+    self.settings_content.add_widget(
+        ModernActionButton('تغییر رمز عبور', self.open_change_password)
+    )
+
+    self.settings_content.add_widget(
+        ModernActionButton(
+            'تنظیم به عنوان پیامک پیش‌فرض',
+            self.request_default_sms_role,
+            primary=True
+        )
+    )
+
+    self.settings_content.add_widget(
+        ModernActionButton('قفل کردن تنظیمات', self.lock_settings)
+    )
+
+    self.refresh_keywords()
     def unlock_settings(self,*_):
         if NEED_SET_PASSWORD:self.force_set_password();return
         if not self.password_input.text.strip():self.set_status('رمز عبور را وارد کنید.');return
