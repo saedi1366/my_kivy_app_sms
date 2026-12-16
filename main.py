@@ -319,7 +319,12 @@ class SmsApp(App):
         self.home=HomeScreen(name='home'); self.chat=ChatScreen(name='chat'); self.contacts_screen=ContactsScreen(name='contacts'); self.settings_screen=SettingsScreen(name='settings'); self.spam_screen=SpamScreen(name='spam'); self.blocked_screen=BlockedScreen(name='blocked')
         for s in (self.home,self.chat,self.contacts_screen,self.settings_screen,self.spam_screen,self.blocked_screen):self.screen_manager.add_widget(s)
         self.spam_selected_ids=set(); self.spam_selection_mode=False; self._conv_search_event=None; self._contact_search_event=None; self._contact_name_cache={}; self._build_contact_name_cache()
-        self.build_home(); self.build_chat(); self.build_contacts(); self.build_settings(); self.build_spam_screen(); self.build_blocked_screen()
+        self.build_home()
+        self.build_chat()
+        self.build_contacts()
+        self.build_settings()
+        self.build_spam_screen()
+        self.build_blocked_screen()
         Window.bind(on_request_close=self.on_request_close,on_keyboard=self.on_keyboard)
         Clock.schedule_once(lambda dt:self.refresh_conversations(),.1)
         Clock.schedule_once(lambda dt:self.start_java_sms_bridge(),1.0)
@@ -829,11 +834,15 @@ class SmsApp(App):
         )
     
         sc, self.keyword_list = self.make_scroll_list()
+        
         sc.size_hint_y = None
-        sc.size_hint_y = 1
-        sc.height = 0
+        sc.height = self.keyword_list.minimum_height
+        
+        self.keyword_list.bind(
+            minimum_height=sc.setter('height')
+        )
+        
         self.settings_content.add_widget(sc)
-    
         self.settings_content.add_widget(
             ModernActionButton(
                 'تغییر رمز عبور',
