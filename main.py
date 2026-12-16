@@ -1262,16 +1262,36 @@ class SmsApp(App):
     
     
     def on_start(self):
-        if platform != 'android':
-            self.set_status('امکانات پیامک فقط در اندروید فعال هستند.')
-            return
-    
-        if not ANDROID_READY:
-            self.set_status('اتصال اندروید آماده نشد: ' + android_import_error)
-            return
-    
-        self._sms_permissions_requested = False
-        self._request_sms_permissions_if_default()
+    if platform != 'android':
+        self.set_status('پیش‌نمایش آماده است؛ امکانات پیامک در اندروید فعال می‌شوند.')
+        return
+
+    if not ANDROID_READY:
+        self.set_status('اتصال اندروید آماده نشد: ' + android_import_error)
+        return
+
+    try:
+        required = [
+            Permission.READ_SMS,
+            Permission.RECEIVE_SMS,
+            Permission.SEND_SMS,
+            Permission.READ_CONTACTS
+        ]
+
+        sdk = int(__import__('jnius').autoclass(
+            'android.os.Build$VERSION'
+        ).SDK_INT)
+
+        if sdk >= 33 and hasattr(Permission, 'POST_NOTIFICATIONS'):
+            required.append(Permission.POST_NOTIFICATIONS)
+
+        request_permissions(required, self.permission_result)
+        Clock.schedule_once(
+            lambda dt: self.start_java_sms_bridge(), 0.5
+        )
+
+    except Exception as exc:
+        self.set_status('خطای درخواست مجوز: ' + str(exc))
     
     
     def on_resume(self):
