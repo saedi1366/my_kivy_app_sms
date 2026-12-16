@@ -1208,18 +1208,79 @@ class SmsApp(App):
             if cursor:
                 try: cursor.close()
                 except Exception: pass
-    def on_start(self):
-        if platform!='android':self.set_status('پیش‌نمایش آماده است؛ امکانات پیامک در اندروید فعال می‌شوند.');return
-        if not ANDROID_READY:self.set_status('اتصال اندروید آماده نشد: '+android_import_error);return
+    
+    def _request_sms_permissions_if_default(self):
+        if platform != 'android' or not ANDROID_READY:
+            return
+    
         try:
-            required=[Permission.READ_SMS,Permission.RECEIVE_SMS,Permission.SEND_SMS,Permission.READ_CONTACTS]
-            try:
-                sdk=int(__import__('jnius').autoclass('android.os.Build$VERSION').SDK_INT)
-                if sdk>=33 and hasattr(Permission,'POST_NOTIFICATIONS'):required.append(Permission.POST_NOTIFICATIONS)
-            except Exception:pass
-            request_permissions(required,self.permission_result)
-            Clock.schedule_once(lambda dt:self.start_java_sms_bridge(),0.5)
-        except Exception as exc:self.set_status('خطای درخواست مجوز: '+str(exc))
+            from jnius import autoclass
+    
+            a = autoclass('org.kivy.android.PythonActivity').mActivity
+            sdk = int(autoclass('android.os.Build$VERSION').SDK_INT)
+    
+            if sdk >= 29:
+                RM = autoclass('android.app.role.RoleManager')
+                rm = a.getSystemService('role')
+    
+                if not rm or not rm.isRoleHeld(RM.ROLE_SMS):
+                    self.set_status('ابتدا پیام‌رسان را به‌عنوان برنامه پیش‌فرض انتخاب کنید.')
+                    return
+            else:
+                Telephony = autoclass('android.provider.Telephony')
+                default_pkg = Telephony.Sms.getDefaultSmsPackage(a)
+    
+                if default_pkg != a.getPackageName():
+                    self.set_status('ابتدا پیام‌رسان را به‌عنوان برنامه پیش‌فرض انتخاب کنید.')
+                    return
+    
+            if getattr(self, '_sms_permissions_requested', False):
+                return
+    
+            self._sms_permissions_requested = True
+    
+            required = [
+                Permission.READ_SMS,
+                Permission.RECEIVE_SMS,
+                Permission.SEND_SMS,
+                Permission.READ_CONTACTS
+            ]
+    
+            if sdk >= 33 and hasattr(Permission, 'POST_NOTIFICATIONS'):
+                required.append(Permission.POST_NOTIFICATIONS)
+    
+            request_permissions(required, self.permission_result)
+    
+            Clock.schedule_once(
+                lambda dt: self.start_java_sms_bridge(), 0.5
+            )
+    
+        except Exception as exc:
+            self._sms_permissions_requested = False
+            self.set_status('خطا در بررسی وضعیت پیامک: ' + str(exc))
+            print(traceback.format_exc())
+    
+    
+    def on_start(self):
+        if platform != 'android':
+            self.set_status('امکانات پیامک فقط در اندروید فعال هستند.')
+            return
+    
+        if not ANDROID_READY:
+            self.set_status('اتصال اندروید آماده نشد: ' + android_import_error)
+            return
+    
+        self._sms_permissions_requested = False
+        self._request_sms_permissions_if_default()
+    
+    
+    def on_resume(self):
+        if platform == 'android' and ANDROID_READY:
+            Clock.schedule_once(
+                lambda dt: self._request_sms_permissions_if_default(), 0.5
+            )
+        return True
+
     def request_default_sms_role(self,*_):
         if platform!='android':self.set_status('این قابلیت فقط در اندروید فعال است.');return
         try:
