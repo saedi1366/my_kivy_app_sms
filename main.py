@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """SmsMessenger - Kivy Android SMS client (stable, optimized)."""
 import os, json, time, re, functools, threading, traceback, hashlib, secrets
+import hmac
 from datetime import datetime
 from kivy.app import App
 from kivy.clock import Clock
@@ -100,6 +101,17 @@ def is_spam_body(body,keywords_lower=None):
     s=str(body or '').lower()
     if keywords_lower is None: keywords_lower=[str(w).lower() for w in SPAM_KEYWORDS if w]
     return bool(s) and any(w and w in s for w in keywords_lower)
+def is_message_spam(item, keywords_lower=None):
+    if not isinstance(item, dict):
+        return False
+
+    if item.get('spam'):
+        return True
+
+    return is_spam_body(
+        item.get('body', ''),
+        keywords_lower
+    )
 def _valid_string_set(value): return set(x for x in value if isinstance(x,str) and x) if isinstance(value,list) else set()
 def _hash_password(password, salt):
     return hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), salt.encode('utf-8'), 120000).hex()
@@ -107,8 +119,22 @@ def set_password(password):
     global PASSWORD_HASH,PASSWORD_SALT,NEED_SET_PASSWORD
     PASSWORD_SALT=secrets.token_hex(16); PASSWORD_HASH=_hash_password(password,PASSWORD_SALT); NEED_SET_PASSWORD=False
 def verify_password(password):
-    if PASSWORD_HASH and PASSWORD_SALT: return _hash_password(password,PASSWORD_SALT)==PASSWORD_HASH
-    return False
+    if not PASSWORD_HASH or not PASSWORD_SALT:
+        return False
+
+    try:
+        calculated = _hash_password(
+            str(password),
+            PASSWORD_SALT
+        )
+
+        return hmac.compare_digest(
+            calculated,
+            PASSWORD_HASH
+        )
+
+    except Exception:
+        return False
 
 def load_data():
     global SPAM_KEYWORDS,MESSAGES,BLOCKED_NUMBERS,DELETED_SPAM_IDS,DELETED_MESSAGE_IDS,HIDDEN_CONVERSATIONS,CLEARED_CONVERSATIONS,PASSWORD_HASH,PASSWORD_SALT,NEED_SET_PASSWORD
@@ -537,7 +563,14 @@ class SmsApp(App):
         with _DATA_LOCK:
             for m in MESSAGES:
                 raw=str(m.get('sender') or m.get('address') or '').strip();key=canonical_phone(raw) or raw
-                if not key or is_number_blocked(key) or m.get('spam') or message_id(m) in DELETED_SPAM_IDS or message_id(m) in DELETED_MESSAGE_IDS:continue
+                if (
+                    not key
+                    or is_number_blocked(key)
+                    or is_message_spam(m)
+                    or message_id(m) in DELETED_SPAM_IDS
+                    or message_id(m) in DELETED_MESSAGE_IDS
+                ):
+                    continue
                 cleared_ts=CLEARED_CONVERSATIONS.get(key)
                 if cleared_ts is not None and safe_timestamp(m.get('time'))<=cleared_ts:continue
                 if key not in grouped:grouped[key]={'number':raw,'name':self._contact_name_cache.get(key,raw),'items':[]}
@@ -603,14 +636,18 @@ class SmsApp(App):
     def open_chat(self,number,name=None):
         self.current_number=str(number);self.current_name=name or self.contact_name(number);key=canonical_phone(number)
         if key in HIDDEN_CONVERSATIONS:
-            HIDDEN_CONVERSATIONS.discard(key);save_data()
+            HIDDEN_CONVERSATIONS.discard(key)
+        
+            if not save_data():
+                HIDDEN_CONVERSATIONS.add(key)
+                self.set_status('نمایش گفتگو ذخیره نشد.')
         self.recipient_bar.height=0;self.chat_recipient.text='';self.chat_input.hint_text=fa('نوشتن پیام…');self.chat_title.text=fa(self.current_name);self.chat_input.text=''
         self.chat_block_button.text=fa('رفع مسدودی' if is_number_blocked(key) else 'مسدودسازی');self.refresh_chat_messages();self.screen_manager.current='chat'
     def refresh_chat_messages(self):
         self.chat_messages.clear_widgets();target=canonical_phone(self.current_number)
         if is_number_blocked(target):self.chat_messages.add_widget(EmptyState('این گفتگو مسدود است','برای مشاهده پیام‌ها ابتدا شماره را رفع مسدودی کنید.',size_hint_y=None,height=dp(220)));return
         cleared_ts=CLEARED_CONVERSATIONS.get(target)
-        with _DATA_LOCK:items=[m for m in MESSAGES if canonical_phone(m.get('sender') or m.get('address'))==target and not m.get('spam') and message_id(m) not in DELETED_SPAM_IDS and message_id(m) not in DELETED_MESSAGE_IDS and (cleared_ts is None or safe_timestamp(m.get('time'))>cleared_ts)]
+        with _DATA_LOCK:items=[m for m in MESSAGES if canonical_phone(m.get('sender') or m.get('address'))==target and not is_message_spam(m) and message_id(m) not in DELETED_SPAM_IDS and message_id(m) not in DELETED_MESSAGE_IDS and (cleared_ts is None or safe_timestamp(m.get('time'))>cleared_ts)]
         items.sort(key=lambda m:safe_timestamp(m.get('time')))
         if not items:self.chat_messages.add_widget(EmptyState('شروع گفتگو','اولین پیام این گفتگو را بنویسید.',size_hint_y=None,height=dp(220)));return
         last_group=None
@@ -1081,9 +1118,13 @@ class SmsApp(App):
             keywords=[str(w).lower() for w in SPAM_KEYWORDS if w];existing={message_id(m) for m in MESSAGES};changed=False;any_spam=False
             for sender,body,ts in parsed_items:
                 canon=canonical_phone(sender) or sender
-                cleared_ts=CLEARED_CONVERSATIONS.get(canon)
-                if cleared_ts is not None and safe_timestamp(ts)>cleared_ts:
-                    CLEARED_CONVERSATIONS.pop(canon,None)
+                cleared_ts = CLEARED_CONVERSATIONS.get(canon)
+
+                if cleared_ts is not None:
+                    if safe_timestamp(ts) <= cleared_ts:
+                        continue
+                    else:
+                        CLEARED_CONVERSATIONS.pop(canon, None)
                 if canon in HIDDEN_CONVERSATIONS:
                     HIDDEN_CONVERSATIONS.discard(canon)
                 spam=is_spam_body(body,keywords);item={'sender':canon,'body':body,'time':safe_timestamp(ts),'type':'received','spam':spam};ident=message_id(item)
