@@ -22,10 +22,10 @@ fullscreen = 0
 android.permissions = READ_SMS, WRITE_SMS, RECEIVE_SMS, SEND_SMS, RECEIVE_MMS, RECEIVE_WAP_PUSH, READ_CONTACTS, POST_NOTIFICATIONS
 
 android.api = 35
-android.minapi = 21
+android.minapi = 24
 android.ndk = 25b
 
-android.archs = arm64-v8a, armeabi-v7a
+android.archs = arm64-v8a
 
 android.allow_backup = True
 android.accept_sdk_license = True
@@ -34,4 +34,3 @@ android.accept_sdk_license = True
 
 log_level = 2
 warn_on_root = 0
-
