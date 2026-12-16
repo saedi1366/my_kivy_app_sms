@@ -374,7 +374,8 @@ jobs:
           echo "AAPT: $AAPT"
 
           "$AAPT" dump xmltree "$APK" AndroidManifest.xml \
-            | tee /tmp/final-manifest.txt
+            | tee "$PWD/final-manifest.txt"
+
 
           echo "======================================"
           echo "CHECK REQUIRED SMS COMPONENTS"
@@ -389,7 +390,7 @@ jobs:
             RESPOND_VIA_MESSAGE \
             SENDTO
           do
-            if grep -q "$component" /tmp/final-manifest.txt; then
+            if grep -q "$component" "$PWD/final-manifest.txt"; then
               echo "OK: $component"
             else
               echo "ERROR: Missing $component"
@@ -425,4 +426,11 @@ jobs:
           path: bin/*.apk
           if-no-files-found: error
           retention-days: 14
-          compression-level: 6
+
+      - name: Upload APK Manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-manifest
+          path: final-manifest.txt
+          if-no-files-found: error
+          retention-days: 7
