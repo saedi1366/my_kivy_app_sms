@@ -18,6 +18,19 @@ from kivy.uix.scrollview import ScrollView
 from kivy.uix.screenmanager import ScreenManager, Screen, SlideTransition
 from kivy.uix.widget import Widget
 from kivy.uix.popup import Popup
+EMOJI_FONT_PATH = os.path.join(BASE_DIR, 'NotoColorEmoji.ttf')
+EMOJI_FONT = 'Roboto'
+
+try:
+    if os.path.isfile(EMOJI_FONT_PATH):
+        LabelBase.register(
+            name='NotoEmoji',
+            fn_regular=EMOJI_FONT_PATH
+        )
+        EMOJI_FONT = 'NotoEmoji'
+        print('Emoji font registered successfully')
+except Exception as exc:
+    print('Emoji font registration error:', exc)
 
 try:
     from kivy.uix.actionbar import ActionButton
