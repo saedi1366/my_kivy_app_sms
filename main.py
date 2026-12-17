@@ -480,30 +480,26 @@ class SmsApp(App):
         except Exception as exc: print('Provider insert:',exc); return False
 
     def request_default_sms(self):
+        # مسیر قدیمی برای سازگاری؛ همه درخواست‌ها از یک تابع عبور می‌کنند.
+        self.request_default_sms_role()
+
+    def _request_sms_permissions(self):
+        if self.permission_ready or getattr(self, '_permission_request_in_progress', False):
+            return
         try:
-            from jnius import autoclass
-            PythonActivity = autoclass('org.kivy.android.PythonActivity')
-            activity = PythonActivity.mActivity
-            Build = autoclass('android.os.Build$VERSION')
-            sdk = int(Build.SDK_INT)
-            Context = autoclass('android.content.Context')
-            Intent = autoclass('android.content.Intent')
-            Telephony = autoclass('android.provider.Telephony')
-    
-            if sdk >= 29:  # Android 10+
-                RoleManager = autoclass('android.app.role.RoleManager')
-                role_manager = activity.getSystemService(Context.ROLE_SERVICE)
-                ROLE_SMS = RoleManager.ROLE_SMS
-                if not role_manager.isRoleHeld(ROLE_SMS):
-                    intent = role_manager.createRequestRoleIntent(ROLE_SMS)
-                    activity.startActivityForResult(intent, 1234)
-            else:
-                intent = Intent(Telephony.Sms.Intents.ACTION_CHANGE_DEFAULT)
-                intent.putExtra(Telephony.Sms.Intents.EXTRA_PACKAGE_NAME,
-                                activity.getPackageName())
-                activity.startActivity(intent)
+            required = [Permission.READ_SMS, Permission.RECEIVE_SMS,
+                        Permission.SEND_SMS, Permission.READ_CONTACTS]
+            try:
+                sdk = int(__import__('jnius').autoclass('android.os.Build$VERSION').SDK_INT)
+                if sdk >= 33 and hasattr(Permission, 'POST_NOTIFICATIONS'):
+                    required.append(Permission.POST_NOTIFICATIONS)
+            except Exception:
+                pass
+            self._permission_request_in_progress = True
+            request_permissions(required, self.permission_result)
         except Exception as exc:
-            self.set_status('خطای درخواست پیش‌فرض پیامک: ' + str(exc))
+            self._permission_request_in_progress = False
+            self.set_status('خطای درخواست مجوزها: ' + str(exc))
     def start_java_sms_bridge(self):
         try:
             from jnius import autoclass
@@ -551,7 +547,7 @@ class SmsApp(App):
         self.title='پیام‌رسان'; Window.clearcolor=BG
         try:Window.softinput_mode='below_target'
         except Exception:pass
-        load_data(); self.receiver=None; self.receiver_started=False; self.settings_unlocked=False; self.current_number=''; self.current_name=''; self.permission_ready=False; self.sms_timestamps=[]
+        load_data(); self.receiver=None; self.receiver_started=False; self.settings_unlocked=False; self.current_number=''; self.current_name=''; self.permission_ready=False; self._permission_request_in_progress=False; self.sms_timestamps=[]
         self.screen_manager=ScreenManager(transition=SlideTransition(duration=.12))
         self.home=HomeScreen(name='home'); self.chat=ChatScreen(name='chat'); self.contacts_screen=ContactsScreen(name='contacts'); self.settings_screen=SettingsScreen(name='settings'); self.spam_screen=SpamScreen(name='spam'); self.blocked_screen=BlockedScreen(name='blocked')
         for s in (self.home,self.chat,self.contacts_screen,self.settings_screen,self.spam_screen,self.blocked_screen):self.screen_manager.add_widget(s)
@@ -1372,36 +1368,48 @@ class SmsApp(App):
         if not ANDROID_READY:
             self.set_status('اتصال اندروید آماده نشد: ' + android_import_error)
             return
-        try:
-            required = [Permission.READ_SMS, Permission.RECEIVE_SMS,
-                        Permission.SEND_SMS, Permission.READ_CONTACTS]
-            try:
-                sdk = int(__import__('jnius').autoclass('android.os.Build$VERSION').SDK_INT)
-                if sdk >= 33 and hasattr(Permission, 'POST_NOTIFICATIONS'):
-                    required.append(Permission.POST_NOTIFICATIONS)
-            except Exception:
-                pass
-            request_permissions(required, self.permission_result)
-            Clock.schedule_once(lambda dt: self.start_java_sms_bridge(), 0.5)
-            # اضافه شود: درخواست تنظیم به عنوان برنامه پیش‌فرض پیامک
-            Clock.schedule_once(lambda dt: self.request_default_sms(), 1.5)
-        except Exception as exc:
-            self.set_status('خطای درخواست مجوز: ' + str(exc))
-    def request_default_sms_role(self,*_):
-        if platform!='android':self.set_status('این قابلیت فقط در اندروید فعال است.');return
+        # ابتدا نقش SMS پیش‌فرض؛ پس از تأیید کاربر، مجوزهای پیامک درخواست می‌شوند.
+        if self._is_default_sms_app():
+            self.set_status('برنامه پیامک پیش‌فرض است؛ در حال بررسی مجوزها…')
+            self._request_sms_permissions()
+        else:
+            self.request_default_sms_role()
+
+    def request_default_sms_role(self, *_):
+        if platform != 'android' or not ANDROID_READY:
+            self.set_status('این قابلیت فقط در اندروید فعال است.')
+            return
         try:
             from jnius import autoclass
-            a=autoclass('org.kivy.android.PythonActivity').mActivity;sdk=int(autoclass('android.os.Build$VERSION').SDK_INT)
-            if sdk>=29:
-                RM=autoclass('android.app.role.RoleManager');rm=a.getSystemService('role')
-                if not rm or not rm.isRoleAvailable(RM.ROLE_SMS):self.set_status('نقش پیامک در این دستگاه در دسترس نیست.');return
-                if rm.isRoleHeld(RM.ROLE_SMS):self.set_status('این برنامه هم‌اکنون پیامک پیش‌فرض است.');return
-                a.startActivityForResult(rm.createRequestRoleIntent(RM.ROLE_SMS),7412)
+            activity = autoclass('org.kivy.android.PythonActivity').mActivity
+            sdk = int(autoclass('android.os.Build$VERSION').SDK_INT)
+
+            if sdk >= 29:
+                RoleManager = autoclass('android.app.role.RoleManager')
+                role_manager = activity.getSystemService('role')
+                if role_manager is None or not role_manager.isRoleAvailable(RoleManager.ROLE_SMS):
+                    self.set_status('نقش پیامک در این دستگاه در دسترس نیست.')
+                    return
+                if role_manager.isRoleHeld(RoleManager.ROLE_SMS):
+                    self.set_status('این برنامه هم‌اکنون پیامک پیش‌فرض است؛ در حال بررسی مجوزها…')
+                    self._request_sms_permissions()
+                    return
+                request_intent = role_manager.createRequestRoleIntent(RoleManager.ROLE_SMS)
+                activity.startActivityForResult(request_intent, 7412)
+                self.set_status('درخواست انتخاب پیامک پیش‌فرض باز شد؛ پس از تأیید، مجوزهای پیامک درخواست می‌شوند.')
             else:
-                Intent=autoclass('android.content.Intent');intent=Intent('android.provider.Telephony.ACTION_CHANGE_DEFAULT');intent.putExtra('package',a.getPackageName());a.startActivity(intent)
-            self.set_status('درخواست انتخاب پیامک پیش‌فرض ثبت شد.')
-        except Exception as exc:self.set_status('خطا در درخواست پیامک پیش‌فرض: '+str(exc))
+                Intent = autoclass('android.content.Intent')
+                Telephony = autoclass('android.provider.Telephony')
+                request_intent = Intent(Telephony.Sms.Intents.ACTION_CHANGE_DEFAULT)
+                request_intent.putExtra(Telephony.Sms.Intents.EXTRA_PACKAGE_NAME,
+                                         activity.getPackageName())
+                activity.startActivity(request_intent)
+                self.set_status('صفحه انتخاب برنامه پیامک باز شد؛ پس از انتخاب، مجوزها درخواست می‌شوند.')
+        except Exception as exc:
+            self.set_status('خطا در درخواست پیامک پیش‌فرض: ' + str(exc))
+
     def permission_result(self,permissions,grants):
+        self._permission_request_in_progress = False
         if isinstance(grants,dict):grant_list=[grants.get(p,grants.get(str(p),False)) for p in permissions]
         else:
             try:grant_list=list(grants)
@@ -1519,12 +1527,22 @@ class SmsApp(App):
         return True
     def on_pause(self):return True
     def on_resume(self):
-        if platform != 'android' or not self.permission_ready:
+        if platform != 'android' or not ANDROID_READY:
             return True
         try:
-            if self._is_default_sms_app():self.stop_receiver();self.set_status('پیام‌رسان، برنامه پیامک پیش‌فرض است.')
-            else:self.start_receiver()
-            Clock.schedule_once(lambda dt:self.start_java_sms_bridge(),.5)
+            if not self._is_default_sms_app():
+                # تا زمانی که کاربر نقش پیش‌فرض را نپذیرفته، مجوزهای SMS را درخواست نکن.
+                if self.permission_ready:
+                    self.start_receiver()
+                return True
+
+            self.stop_receiver()
+            if not self.permission_ready:
+                self._request_sms_permissions()
+                return True
+
+            self.set_status('پیام‌رسان، برنامه پیامک پیش‌فرض است.')
+            Clock.schedule_once(lambda dt: self.start_java_sms_bridge(), .5)
             threading.Thread(target=self.load_sms_android, daemon=True).start()
         except Exception as exc:
             self.set_status('خطا هنگام بازگشت به برنامه: ' + str(exc))
