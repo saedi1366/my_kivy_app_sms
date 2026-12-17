@@ -478,6 +478,32 @@ class SmsApp(App):
             activity=autoclass('org.kivy.android.PythonActivity').mActivity; values=autoclass('android.content.ContentValues')(); values.put('address',str(number)); values.put('body',str(body)); values.put('date',int(timestamp)); values.put('date_sent',int(timestamp)); values.put('read',1); values.put('seen',1); values.put('type',2)
             return activity.getContentResolver().insert(autoclass('android.net.Uri').parse('content://sms/sent'),values) is not None
         except Exception as exc: print('Provider insert:',exc); return False
+
+    def request_default_sms(self):
+        try:
+            from jnius import autoclass
+            PythonActivity = autoclass('org.kivy.android.PythonActivity')
+            activity = PythonActivity.mActivity
+            Build = autoclass('android.os.Build$VERSION')
+            sdk = int(Build.SDK_INT)
+            Context = autoclass('android.content.Context')
+            Intent = autoclass('android.content.Intent')
+            Telephony = autoclass('android.provider.Telephony')
+    
+            if sdk >= 29:  # Android 10+
+                RoleManager = autoclass('android.app.role.RoleManager')
+                role_manager = activity.getSystemService(Context.ROLE_SERVICE)
+                ROLE_SMS = RoleManager.ROLE_SMS
+                if not role_manager.isRoleHeld(ROLE_SMS):
+                    intent = role_manager.createRequestRoleIntent(ROLE_SMS)
+                    activity.startActivityForResult(intent, 1234)
+            else:
+                intent = Intent(Telephony.Sms.Intents.ACTION_CHANGE_DEFAULT)
+                intent.putExtra(Telephony.Sms.Intents.EXTRA_PACKAGE_NAME,
+                                activity.getPackageName())
+                activity.startActivity(intent)
+        except Exception as exc:
+            self.set_status('خطای درخواست پیش‌فرض پیامک: ' + str(exc))
     def start_java_sms_bridge(self):
         try:
             from jnius import autoclass
@@ -1340,17 +1366,27 @@ class SmsApp(App):
                 try: cursor.close()
                 except Exception: pass
     def on_start(self):
-        if platform!='android':self.set_status('پیش‌نمایش آماده است؛ امکانات پیامک در اندروید فعال می‌شوند.');return
-        if not ANDROID_READY:self.set_status('اتصال اندروید آماده نشد: '+android_import_error);return
+        if platform != 'android':
+            self.set_status('پیش‌نمایش آماده است؛ امکانات پیامک در اندروید فعال می‌شوند.')
+            return
+        if not ANDROID_READY:
+            self.set_status('اتصال اندروید آماده نشد: ' + android_import_error)
+            return
         try:
-            required=[Permission.READ_SMS,Permission.RECEIVE_SMS,Permission.SEND_SMS,Permission.READ_CONTACTS]
+            required = [Permission.READ_SMS, Permission.RECEIVE_SMS,
+                        Permission.SEND_SMS, Permission.READ_CONTACTS]
             try:
-                sdk=int(__import__('jnius').autoclass('android.os.Build$VERSION').SDK_INT)
-                if sdk>=33 and hasattr(Permission,'POST_NOTIFICATIONS'):required.append(Permission.POST_NOTIFICATIONS)
-            except Exception:pass
-            request_permissions(required,self.permission_result)
-            Clock.schedule_once(lambda dt:self.start_java_sms_bridge(),0.5)
-        except Exception as exc:self.set_status('خطای درخواست مجوز: '+str(exc))
+                sdk = int(__import__('jnius').autoclass('android.os.Build$VERSION').SDK_INT)
+                if sdk >= 33 and hasattr(Permission, 'POST_NOTIFICATIONS'):
+                    required.append(Permission.POST_NOTIFICATIONS)
+            except Exception:
+                pass
+            request_permissions(required, self.permission_result)
+            Clock.schedule_once(lambda dt: self.start_java_sms_bridge(), 0.5)
+            # اضافه شود: درخواست تنظیم به عنوان برنامه پیش‌فرض پیامک
+            Clock.schedule_once(lambda dt: self.request_default_sms(), 1.5)
+        except Exception as exc:
+            self.set_status('خطای درخواست مجوز: ' + str(exc))
     def request_default_sms_role(self,*_):
         if platform!='android':self.set_status('این قابلیت فقط در اندروید فعال است.');return
         try:
