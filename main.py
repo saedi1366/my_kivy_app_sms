@@ -56,6 +56,7 @@ def app_data_dir():
 DATA_DIR=app_data_dir(); DATA_FILE=os.path.join(DATA_DIR,'sms_data.json')
 SPAM_KEYWORDS=list(DEFAULT_KEYWORDS); MESSAGES=[]; CONTACTS=[]; BLOCKED_NUMBERS=set()
 DELETED_SPAM_IDS=set(); DELETED_MESSAGE_IDS=set(); HIDDEN_CONVERSATIONS=set()
+UNREAD_MESSAGE_IDS=set()
 CLEARED_CONVERSATIONS={}
 _DATA_LOCK=threading.RLock()
 PASSWORD_HASH=None; PASSWORD_SALT=None; NEED_SET_PASSWORD=False
@@ -176,12 +177,13 @@ def verify_password(password):
 def load_data():
     global SPAM_KEYWORDS, MESSAGES, BLOCKED_NUMBERS
     global DELETED_SPAM_IDS, DELETED_MESSAGE_IDS
-    global HIDDEN_CONVERSATIONS, CLEARED_CONVERSATIONS
+    global HIDDEN_CONVERSATIONS, CLEARED_CONVERSATIONS, UNREAD_MESSAGE_IDS
     global PASSWORD_HASH, PASSWORD_SALT, NEED_SET_PASSWORD
 
     try:
         if not os.path.isfile(DATA_FILE):
             with _DATA_LOCK:
+                UNREAD_MESSAGE_IDS = set()
                 PASSWORD_HASH = None
                 PASSWORD_SALT = None
                 NEED_SET_PASSWORD = True
@@ -271,6 +273,11 @@ def load_data():
         deleted_messages = _valid_string_set(
             data.get('deleted_message_ids', [])
         )
+        unread_messages = _valid_string_set(
+            data.get('unread_message_ids', [])
+        )
+        valid_message_ids = {message_id(m) for m in msgs}
+        unread_messages.intersection_update(valid_message_ids)
         # شناسه‌های حذف‌شده را حتی پس از پایان دوره نگهداری حفظ می‌کنیم؛
         # همگام‌سازی بعدی نباید هیچ پیام حذف‌شده‌ای را دوباره وارد برنامه کند.
 
@@ -284,6 +291,7 @@ def load_data():
             DELETED_MESSAGE_IDS = deleted_messages
             HIDDEN_CONVERSATIONS = hidden
             CLEARED_CONVERSATIONS = cleared
+            UNREAD_MESSAGE_IDS = unread_messages
 
             if isinstance(ph, str) and ph and isinstance(ps, str) and ps:
                 PASSWORD_HASH = ph
@@ -324,6 +332,7 @@ def save_data():
                 'blocked_numbers':sorted(BLOCKED_NUMBERS),
                 'deleted_spam_ids':sorted(DELETED_SPAM_IDS),
                 'deleted_message_ids':sorted(DELETED_MESSAGE_IDS),
+                'unread_message_ids':sorted(UNREAD_MESSAGE_IDS),
                 'hidden_conversations':sorted(HIDDEN_CONVERSATIONS),
                 'cleared_conversations':dict(CLEARED_CONVERSATIONS)}
             with open(temp, 'w', encoding='utf-8') as f:
@@ -678,6 +687,7 @@ class SmsApp(App):
         root=BoxLayout(orientation='vertical',padding=[dp(16),dp(12),dp(16),dp(6)],spacing=dp(8)); header=BoxLayout(size_hint_y=None,height=dp(54),spacing=dp(8))
         header.add_widget(Txt('پیام‌رسان',size=sp(23),bold=True)); header.add_widget(ModernActionButton('＋ پیام جدید',self.open_contacts,primary=True,height=dp(42),size_hint_x=None,width=dp(116))); root.add_widget(header)
         self.status_text=Txt('در حال آماده‌سازی…',size=sp(11),color=MUTED,size_hint_y=None,height=dp(22)); root.add_widget(self.status_text)
+        self.unread_text=Txt('',size=sp(12),color=PRIMARY,bold=True,size_hint_y=None,height=dp(0),opacity=0,shorten=False); root.add_widget(self.unread_text)
         panel=RoundedPanel(orientation='horizontal',size_hint_y=None,height=dp(48),padding=[dp(12),dp(2)],spacing=dp(8)); panel.add_widget(Txt('⌕',size=sp(22),color=MUTED,align='center',size_hint_x=None,width=dp(24)))
         self.conversation_search=Field('جست‌وجوی نام یا شماره',height=dp(42)); self.conversation_search.background_color=(0,0,0,0); self.conversation_search.bind(text=self._schedule_conv_search); panel.add_widget(self.conversation_search); root.add_widget(panel)
         self.conversation_scroll,self.conversation_list=self.make_scroll_list(); root.add_widget(self.conversation_scroll)
@@ -885,7 +895,50 @@ class SmsApp(App):
             if key not in HIDDEN_CONVERSATIONS:result.append(c)
         return sorted(result,key=lambda c:safe_timestamp(c['last'].get('time')),reverse=True)
     def contact_name(self,number):return self._contact_name_cache.get(canonical_phone(number),number)
+    def update_unread_indicator(self):
+        if not hasattr(self, 'unread_text'):
+            return
+        with _DATA_LOCK:
+            valid_unread = {
+                message_id(m) for m in MESSAGES
+                if m.get('type') != 'sent'
+                and not is_message_spam(m)
+                and not is_number_blocked(m.get('sender') or m.get('address'))
+                and message_id(m) not in DELETED_MESSAGE_IDS
+                and message_id(m) not in DELETED_SPAM_IDS
+                and message_id(m) in UNREAD_MESSAGE_IDS
+            }
+            UNREAD_MESSAGE_IDS.intersection_update(valid_unread)
+            count = len(valid_unread)
+        if count:
+            self.unread_text.text = fa(f'{count} پیام جدید دارید')
+            self.unread_text.height = dp(26)
+            self.unread_text.opacity = 1
+        else:
+            self.unread_text.text = ''
+            self.unread_text.height = 0
+            self.unread_text.opacity = 0
+
+    def mark_conversation_read(self, number):
+        key = canonical_address(number)
+        if not key:
+            return
+        with _DATA_LOCK:
+            old_unread = set(UNREAD_MESSAGE_IDS)
+            ids = {
+                message_id(m) for m in MESSAGES
+                if canonical_address(m.get('sender') or m.get('address')) == key
+                and m.get('type') != 'sent'
+            }
+            UNREAD_MESSAGE_IDS.difference_update(ids)
+        if old_unread != UNREAD_MESSAGE_IDS and not save_data():
+            with _DATA_LOCK:
+                UNREAD_MESSAGE_IDS.clear()
+                UNREAD_MESSAGE_IDS.update(old_unread)
+        self.update_unread_indicator()
+
     def refresh_conversations(self,*_):
+        self.update_unread_indicator()
         if not hasattr(self,'conversation_list'):return
         self.conversation_list.clear_widgets();query=self.conversation_search.text.strip().lower();convs=self.all_conversations()
         if query:convs=[c for c in convs if query in str(c['name']).lower() or query in str(c['number']).lower()]
@@ -969,6 +1022,7 @@ class SmsApp(App):
             self.refresh_chat_messages()
     def open_chat(self,number,name=None):
         self.current_number=str(number);self.current_name=name or self.contact_name(number);key=canonical_address(number)
+        self.mark_conversation_read(key)
         if key in HIDDEN_CONVERSATIONS:
             HIDDEN_CONVERSATIONS.discard(key)
             if not save_data():
@@ -1500,7 +1554,7 @@ class SmsApp(App):
         if flood:
             self.set_status('هشدار: تعداد پیامک‌های ورودی زیاد است؛ همه پیام‌ها پردازش می‌شوند.')
         with _DATA_LOCK:
-            old_messages = [dict(m) for m in MESSAGES]; old_clear = dict(CLEARED_CONVERSATIONS); old_ids = set(DELETED_MESSAGE_IDS); old_spam = set(DELETED_SPAM_IDS); old_hidden = set(HIDDEN_CONVERSATIONS)
+            old_messages = [dict(m) for m in MESSAGES]; old_clear = dict(CLEARED_CONVERSATIONS); old_ids = set(DELETED_MESSAGE_IDS); old_spam = set(DELETED_SPAM_IDS); old_hidden = set(HIDDEN_CONVERSATIONS); old_unread = set(UNREAD_MESSAGE_IDS)
             keywords = [str(w).lower() for w in SPAM_KEYWORDS if w]
             existing = {message_id(m) for m in MESSAGES}
             changed = False; any_spam = False
@@ -1518,6 +1572,8 @@ class SmsApp(App):
                     CLEARED_CONVERSATIONS.pop(canon, None)
                 if canon in HIDDEN_CONVERSATIONS: HIDDEN_CONVERSATIONS.discard(canon)
                 MESSAGES.append(item); existing.add(ident); changed = True; any_spam = any_spam or spam
+                if not spam and not is_number_blocked(canon):
+                    UNREAD_MESSAGE_IDS.add(ident)
             if not changed:
                 return True
         if not save_data():
@@ -1527,6 +1583,7 @@ class SmsApp(App):
                 DELETED_MESSAGE_IDS.clear(); DELETED_MESSAGE_IDS.update(old_ids)
                 DELETED_SPAM_IDS.clear(); DELETED_SPAM_IDS.update(old_spam)
                 HIDDEN_CONVERSATIONS.clear(); HIDDEN_CONVERSATIONS.update(old_hidden)
+                UNREAD_MESSAGE_IDS.clear(); UNREAD_MESSAGE_IDS.update(old_unread)
             self.set_status('ذخیره پیامک جدید ناموفق بود.')
             return False
         if any_spam:
@@ -1535,6 +1592,7 @@ class SmsApp(App):
         self.refresh_conversations()
         if (self.screen_manager.current == 'chat' and any(canonical_address(s) == canonical_address(self.current_number) for s, _, _ in parsed_items)):
             self.refresh_chat_messages()
+            self.mark_conversation_read(self.current_number)
         return True
     def on_pause(self):return True
     def on_resume(self):
