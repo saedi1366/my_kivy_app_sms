@@ -57,6 +57,8 @@ DATA_DIR=app_data_dir(); DATA_FILE=os.path.join(DATA_DIR,'sms_data.json')
 SPAM_KEYWORDS=list(DEFAULT_KEYWORDS); MESSAGES=[]; CONTACTS=[]; BLOCKED_NUMBERS=set()
 DELETED_SPAM_IDS=set(); DELETED_MESSAGE_IDS=set(); HIDDEN_CONVERSATIONS=set()
 UNREAD_MESSAGE_IDS=set()
+# آخرین زمان همگام‌سازی موفق با صندوق پیامک اندروید (میلی‌ثانیه)
+LAST_SMS_SYNC=0
 CLEARED_CONVERSATIONS={}
 _DATA_LOCK=threading.RLock()
 PASSWORD_HASH=None; PASSWORD_SALT=None; NEED_SET_PASSWORD=False
@@ -177,13 +179,14 @@ def verify_password(password):
 def load_data():
     global SPAM_KEYWORDS, MESSAGES, BLOCKED_NUMBERS
     global DELETED_SPAM_IDS, DELETED_MESSAGE_IDS
-    global HIDDEN_CONVERSATIONS, CLEARED_CONVERSATIONS, UNREAD_MESSAGE_IDS
+    global HIDDEN_CONVERSATIONS, CLEARED_CONVERSATIONS, UNREAD_MESSAGE_IDS, LAST_SMS_SYNC
     global PASSWORD_HASH, PASSWORD_SALT, NEED_SET_PASSWORD
 
     try:
         if not os.path.isfile(DATA_FILE):
             with _DATA_LOCK:
                 UNREAD_MESSAGE_IDS = set()
+                LAST_SMS_SYNC = 0
                 PASSWORD_HASH = None
                 PASSWORD_SALT = None
                 NEED_SET_PASSWORD = True
@@ -276,6 +279,7 @@ def load_data():
         unread_messages = _valid_string_set(
             data.get('unread_message_ids', [])
         )
+        last_sms_sync = safe_timestamp(data.get('last_sms_sync', 0))
         valid_message_ids = {message_id(m) for m in msgs}
         unread_messages.intersection_update(valid_message_ids)
         # شناسه‌های حذف‌شده را حتی پس از پایان دوره نگهداری حفظ می‌کنیم؛
@@ -292,6 +296,7 @@ def load_data():
             HIDDEN_CONVERSATIONS = hidden
             CLEARED_CONVERSATIONS = cleared
             UNREAD_MESSAGE_IDS = unread_messages
+            LAST_SMS_SYNC = last_sms_sync
 
             if isinstance(ph, str) and ph and isinstance(ps, str) and ps:
                 PASSWORD_HASH = ph
@@ -333,6 +338,7 @@ def save_data():
                 'deleted_spam_ids':sorted(DELETED_SPAM_IDS),
                 'deleted_message_ids':sorted(DELETED_MESSAGE_IDS),
                 'unread_message_ids':sorted(UNREAD_MESSAGE_IDS),
+                'last_sms_sync':int(LAST_SMS_SYNC or 0),
                 'hidden_conversations':sorted(HIDDEN_CONVERSATIONS),
                 'cleared_conversations':dict(CLEARED_CONVERSATIONS)}
             with open(temp, 'w', encoding='utf-8') as f:
@@ -1340,12 +1346,19 @@ class SmsApp(App):
         except Exception as exc:print('Contacts query:',exc)
     def _after_contacts_loaded(self,*_):self._invalidate_contact_cache();self.refresh_contacts();self.refresh_conversations()
     def load_sms_android(self):
+        """همگام‌سازی صندوق اندروید؛ پیام‌های حذف‌شده را فیلتر و پیام‌های تازه را unread می‌کند."""
+        global LAST_SMS_SYNC
         cursor = None
         try:
             from jnius import autoclass
             uri = autoclass('android.net.Uri').parse('content://sms')
             resolver = mActivity.getContentResolver()
             cursor = resolver.query(uri, ['address', 'body', 'date', 'type'], None, None, 'date DESC')
+            # اگر کوئری واقعاً انجام نشده باشد، زمان همگام‌سازی را جلو نمی‌بریم.
+            if cursor is None:
+                return
+
+            sync_started_ms = int(time.time() * 1000)
             with _DATA_LOCK:
                 existing_messages = [dict(m) for m in MESSAGES]
                 initial_ids = {message_id(x) for x in existing_messages}
@@ -1353,50 +1366,81 @@ class SmsApp(App):
                 deleted_all = set(DELETED_MESSAGE_IDS)
                 cleared = dict(CLEARED_CONVERSATIONS)
                 keywords = [str(w).lower() for w in SPAM_KEYWORDS if w]
+                old_last_sync = int(LAST_SMS_SYNC or 0)
+
+            # مهاجرت از نسخه‌ای که زمان همگام‌سازی نداشت: از جدیدترین پیام
+            # ذخیره‌شده شروع می‌کنیم تا پیامک‌های قدیمی صندوق «جدید» نشوند.
+            if old_last_sync > 0:
+                sync_since = old_last_sync
+            elif existing_messages:
+                sync_since = max(safe_timestamp(m.get('time')) for m in existing_messages)
+            else:
+                sync_since = sync_started_ms
+
             existing = {}
             for m in existing_messages:
                 k = (canonical_address(m.get('sender') or m.get('address')), str(m.get('body', '')), safe_timestamp(m.get('time')))
                 existing.setdefault(k, []).append(m)
+
             loaded = []
             loaded_ids = set()
             provider_keys = set()
-            if cursor:
-                ai = cursor.getColumnIndex('address'); bi = cursor.getColumnIndex('body'); di = cursor.getColumnIndex('date'); ti = cursor.getColumnIndex('type')
-                count = 0
-                while count < 500 and cursor.moveToNext():
-                    count += 1
-                    address = cursor.getString(ai) if ai >= 0 else None
-                    body = cursor.getString(bi) if bi >= 0 else None
-                    if address is None or body is None: continue
-                    address = str(address).strip(); body = str(body).strip()
-                    date = int(cursor.getLong(di)); kind = cursor.getInt(ti)
-                    if not address or not body: continue
-                    canon = canonical_address(address)
-                    k = (canon, body, safe_timestamp(date))
-                    sent = kind in (2, 4, 5, 6)
-                    prev = existing.get(k)
-                    if prev:
-                        item = prev.pop(0)
-                        item.update(sender=canon, body=body, time=date, type='sent' if sent else 'received')
-                        item.pop('_id', None)
-                    else:
-                        item = {'sender': canon, 'body': body, 'time': date, 'type': 'sent' if sent else 'received'}
-                    item['spam'] = (not sent and any(w and w in body.lower() for w in keywords))
-                    # پیام تبلیغاتی قدیمی در صندوق اندروید باقی می‌ماند، اما وارد
-                    # فایل داخلی برنامه نمی‌شود.
-                    if is_expired_spam(item, keywords_lower=keywords):
-                        continue
-                    ident = message_id(item)
-                    cleared_ts = cleared.get(canon)
-                    provider_keys.add(k)
-                    if ident in deleted_spam or ident in deleted_all:
-                        continue
-                    if cleared_ts is not None and safe_timestamp(date) <= cleared_ts:
-                        continue
-                    if ident in loaded_ids:
-                        continue
-                    loaded_ids.add(ident)
-                    loaded.append(item)
+            newly_unread = set()
+            ai = cursor.getColumnIndex('address')
+            bi = cursor.getColumnIndex('body')
+            di = cursor.getColumnIndex('date')
+            ti = cursor.getColumnIndex('type')
+            count = 0
+            while count < 500 and cursor.moveToNext():
+                count += 1
+                address = cursor.getString(ai) if ai >= 0 else None
+                body = cursor.getString(bi) if bi >= 0 else None
+                if address is None or body is None:
+                    continue
+                address = str(address).strip()
+                body = str(body).strip()
+                date = int(cursor.getLong(di)) if di >= 0 else 0
+                kind = cursor.getInt(ti) if ti >= 0 else 1
+                if not address or not body:
+                    continue
+
+                canon = canonical_address(address)
+                k = (canon, body, safe_timestamp(date))
+                sent = kind in (2, 4, 5, 6)
+                prev = existing.get(k)
+                if prev:
+                    item = prev.pop(0)
+                    item.update(sender=canon, body=body, time=date, type='sent' if sent else 'received')
+                    item.pop('_id', None)
+                else:
+                    item = {'sender': canon, 'body': body, 'time': date, 'type': 'sent' if sent else 'received'}
+
+                item['spam'] = (not sent and any(w and w in body.lower() for w in keywords))
+                if is_expired_spam(item, keywords_lower=keywords):
+                    continue
+
+                ident = message_id(item)
+                cleared_ts = cleared.get(canon)
+                provider_keys.add(k)
+
+                # tombstoneها قبل از واردکردن هر پیام از Provider بررسی می‌شوند.
+                if ident in deleted_spam or ident in deleted_all:
+                    continue
+                if cleared_ts is not None and safe_timestamp(date) <= cleared_ts:
+                    continue
+                if ident in loaded_ids:
+                    continue
+
+                loaded_ids.add(ident)
+                loaded.append(item)
+
+                # پیام دریافتی بعد از آخرین همگام‌سازی موفق، unread است.
+                if (not sent and ident not in initial_ids
+                        and safe_timestamp(date) > sync_since
+                        and not item.get('spam')
+                        and not is_number_blocked(canon)):
+                    newly_unread.add(ident)
+
             for m in existing_messages:
                 k = (canonical_address(m.get('sender') or m.get('address')), str(m.get('body', '')), safe_timestamp(m.get('time')))
                 ident = message_id(m)
@@ -1412,32 +1456,64 @@ class SmsApp(App):
                     continue
                 loaded_ids.add(ident)
                 loaded.append(m)
+
             loaded.sort(key=lambda m: safe_timestamp(m.get('time')))
             with _DATA_LOCK:
-                old_messages = [dict(m) for m in MESSAGES]; old_clear = dict(CLEARED_CONVERSATIONS); old_ids = set(DELETED_MESSAGE_IDS); old_spam = set(DELETED_SPAM_IDS)
+                old_messages = [dict(m) for m in MESSAGES]
+                old_clear = dict(CLEARED_CONVERSATIONS)
+                old_ids = set(DELETED_MESSAGE_IDS)
+                old_spam = set(DELETED_SPAM_IDS)
+                old_unread_live = set(UNREAD_MESSAGE_IDS)
+                old_last_sync_live = LAST_SMS_SYNC
+
                 loaded_ids = {message_id(x) for x in loaded}
                 for live in MESSAGES:
-                    ident = message_id(live); key = canonical_address(live.get('sender') or live.get('address')); cleared_ts = CLEARED_CONVERSATIONS.get(key)
-                    if (ident not in initial_ids and ident not in loaded_ids and ident not in DELETED_SPAM_IDS and ident not in DELETED_MESSAGE_IDS and (cleared_ts is None or safe_timestamp(live.get('time')) > cleared_ts)):
-                        loaded.append(dict(live)); loaded_ids.add(ident)
+                    ident = message_id(live)
+                    key = canonical_address(live.get('sender') or live.get('address'))
+                    cleared_ts = CLEARED_CONVERSATIONS.get(key)
+                    if (ident not in initial_ids and ident not in loaded_ids
+                            and ident not in DELETED_SPAM_IDS
+                            and ident not in DELETED_MESSAGE_IDS
+                            and (cleared_ts is None or safe_timestamp(live.get('time')) > cleared_ts)):
+                        loaded.append(dict(live))
+                        loaded_ids.add(ident)
+
                 MESSAGES[:] = loaded
+                UNREAD_MESSAGE_IDS.update(newly_unread)
+                # زمان فقط پس از اجرای موفق query ثبت می‌شود؛ save_data در ادامه
+                # آن را همراه پیام‌ها و شناسه‌های unread به‌صورت اتمیک ذخیره می‌کند.
+                LAST_SMS_SYNC = max(int(LAST_SMS_SYNC or 0), sync_started_ms)
+
             if not save_data():
                 with _DATA_LOCK:
                     MESSAGES[:] = old_messages
-                    CLEARED_CONVERSATIONS.clear(); CLEARED_CONVERSATIONS.update(old_clear)
-                    DELETED_MESSAGE_IDS.clear(); DELETED_MESSAGE_IDS.update(old_ids)
-                    DELETED_SPAM_IDS.clear(); DELETED_SPAM_IDS.update(old_spam)
-                    Clock.schedule_once(lambda dt: self.set_status('پیام‌ها خوانده شدند، اما ذخیره اطلاعات ناموفق بود.'), 0)
+                    CLEARED_CONVERSATIONS.clear()
+                    CLEARED_CONVERSATIONS.update(old_clear)
+                    DELETED_MESSAGE_IDS.clear()
+                    DELETED_MESSAGE_IDS.update(old_ids)
+                    DELETED_SPAM_IDS.clear()
+                    DELETED_SPAM_IDS.update(old_spam)
+                    UNREAD_MESSAGE_IDS.clear()
+                    UNREAD_MESSAGE_IDS.update(old_unread_live)
+                    LAST_SMS_SYNC = old_last_sync_live
+                Clock.schedule_once(lambda dt: self.set_status('پیام‌ها خوانده شدند، اما ذخیره اطلاعات ناموفق بود.'), 0)
                 return
-            Clock.schedule_once(lambda dt: self.refresh_conversations(), 0)
-            if self.screen_manager.current == 'chat':
-                Clock.schedule_once(lambda dt: self.refresh_chat_messages(), 0)
+
+            def finish_sms_sync(_dt):
+                self.refresh_conversations()
+                if self.screen_manager.current == 'chat':
+                    self.refresh_chat_messages()
+                    self.mark_conversation_read(self.current_number)
+            Clock.schedule_once(finish_sms_sync, 0)
+
         except Exception as exc:
             print('SMS provider query:', traceback.format_exc())
         finally:
             if cursor:
-                try: cursor.close()
-                except Exception: pass
+                try:
+                    cursor.close()
+                except Exception:
+                    pass
     def on_start(self):
         if platform != 'android':
             self.set_status('پیش‌نمایش آماده است؛ امکانات پیامک در اندروید فعال می‌شوند.')
@@ -1496,14 +1572,19 @@ class SmsApp(App):
         read_ok = bool(granted_by_permission.get(Permission.READ_SMS, False))
         contact_ok = bool(granted_by_permission.get(Permission.READ_CONTACTS, False))
         self.permission_ready = receive_ok
-        if not receive_ok:
-            self.set_status('برای دریافت پیامک جدید، مجوز دریافت پیامک (RECEIVE_SMS) را فعال کنید.')
-            return
 
+        # مجوز خواندن صندوق مستقل از مجوز دریافت پیامک است؛ اگر READ_SMS
+        # داده شده باشد، حتی بدون RECEIVE_SMS هم صندوق را همگام می‌کنیم.
         if contact_ok:
             threading.Thread(target=self.load_contacts_android,daemon=True).start()
         if read_ok:
             threading.Thread(target=self.load_sms_android,daemon=True).start()
+
+        if not receive_ok:
+            self.set_status('برای دریافت پیامک جدید، مجوز دریافت پیامک (RECEIVE_SMS) را فعال کنید.')
+            return
+
+        if read_ok:
             self.set_status('دریافت پیامک فعال شد؛ در حال بارگذاری صندوق پیامک…')
         else:
             self.set_status('دریافت پیامک جدید فعال شد؛ مجوز خواندن پیامک‌های قبلی داده نشده است.')
@@ -1615,6 +1696,11 @@ class SmsApp(App):
                     self._request_sms_permissions()
                 else:
                     self.start_receiver()
+                    try:
+                        if check_permission(Permission.READ_SMS):
+                            threading.Thread(target=self.load_sms_android, daemon=True).start()
+                    except Exception:
+                        pass
                 return True
 
             self.stop_receiver()
