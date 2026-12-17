@@ -16,7 +16,7 @@ source.include_exts = py,png,jpg,jpeg,kv,atlas,ttf,json,java
 
 version = 2.0
 
-requirements = python3==3.10.14,kivy==2.3.0,pyjnius,arabic-reshaper,python-bidi
+requirements = python3==3.10.14,hostpython3==3.10.14,kivy==2.3.0,pyjnius,arabic-reshaper,python-bidi
 
 orientation = portrait
 fullscreen = 0
