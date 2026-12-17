@@ -1,4 +1,3 @@
-
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="ir.mostafa.smsmessenger">
@@ -7,9 +6,15 @@
         android:name="android.hardware.telephony"
         android:required="false" />
 
+    <!-- مجوزهای اصلی SMS -->
     <uses-permission android:name="android.permission.READ_SMS" />
     <uses-permission android:name="android.permission.RECEIVE_SMS" />
     <uses-permission android:name="android.permission.SEND_SMS" />
+    <uses-permission android:name="android.permission.WRITE_SMS" />
+    <uses-permission android:name="android.permission.RECEIVE_MMS" />
+    <uses-permission android:name="android.permission.RECEIVE_WAP_PUSH" />
+
+    <!-- مجوزهای کمکی -->
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -25,6 +30,7 @@
         android:allowBackup="true"
         android:supportsRtl="true">
 
+        <!-- Activity اصلی: راه‌اندازی + پردازش ACTION_SENDTO -->
         <activity
             android:name="org.kivy.android.PythonActivity"
             android:label="پیام‌رسان"
@@ -49,6 +55,7 @@
 
         </activity>
 
+        <!-- گیرنده SMS_DELIVER: فقط برنامه پیش‌فرض پیامک می‌تواند آن را دریافت کند -->
         <receiver
             android:name="ir.mostafa.smsmessenger.SmsReceiver"
             android:exported="true"
@@ -60,6 +67,7 @@
 
         </receiver>
 
+        <!-- گیرنده WAP_PUSH_DELIVER: دریافت MMS -->
         <receiver
             android:name="ir.mostafa.smsmessenger.MmsReceiver"
             android:exported="true"
@@ -72,6 +80,7 @@
 
         </receiver>
 
+        <!-- سرویس پاسخ سریع از طریق پیامک -->
         <service
             android:name="ir.mostafa.smsmessenger.RespondViaMessageService"
             android:exported="true"
