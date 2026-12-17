@@ -271,9 +271,8 @@ def load_data():
         deleted_messages = _valid_string_set(
             data.get('deleted_message_ids', [])
         )
-        # شناسه‌های حذف دستی تبلیغاتی که اکنون از بازه ۷۲ ساعت خارج شده‌اند
-        # دیگر لازم نیستند؛ همگام‌سازی هم تبلیغات قدیمی را بر اساس سن رد می‌کند.
-        deleted_spam.difference_update(expired_spam_ids)
+        # شناسه‌های حذف‌شده را حتی پس از پایان دوره نگهداری حفظ می‌کنیم؛
+        # همگام‌سازی بعدی نباید هیچ پیام حذف‌شده‌ای را دوباره وارد برنامه کند.
 
         migrate_password = False
 
@@ -437,7 +436,7 @@ class Field(TextInput):
 class EmptyState(BoxLayout):
     def __init__(self,title,detail='',**kwargs):
         super().__init__(orientation='vertical',padding=dp(24),spacing=dp(8),**kwargs)
-        self.add_widget(Widget(size_hint_y=.35)); self.add_widget(Txt('✉',size=sp(42),color=PRIMARY,align='center',shorten=False,size_hint_y=None,height=dp(60)))
+        self.add_widget(Widget(size_hint_y=.35)); self.add_widget(Txt('پیامک',size=sp(24),color=PRIMARY,align='center',shorten=False,size_hint_y=None,height=dp(60)))
         self.add_widget(Txt(title,size=sp(17),bold=True,align='center',shorten=False,size_hint_y=None,height=dp(34)))
         if detail: self.add_widget(Txt(detail,size=sp(12),color=MUTED,align='center',shorten=False,size_hint_y=None,height=dp(54)))
         self.add_widget(Widget(size_hint_y=.65))
@@ -460,7 +459,6 @@ class SpamScreen(Screen): pass
 class BlockedScreen(Screen): pass
 
 class SmsApp(App):
-    EMOJIS=['😀','😂','😊','😍','🥰','😘','😉','😎','😭','😅','❤️','💕','👍','🙏','👏','🎉','🔥','✨','🌹','🌸','☀️','🌙','💯','🤔','🙌','💚','💙','😴','🥳','🤝']
     def _is_default_sms_app(self):
         if platform!='android' or not ANDROID_READY:return False
         try:
@@ -694,8 +692,7 @@ class SmsApp(App):
         self.chat_status=Txt('',size=sp(10),color=MUTED,size_hint_y=None,height=dp(18)); root.add_widget(self.chat_status)
         composer=RoundedPanel(orientation='horizontal',size_hint_y=None,height=dp(62),padding=[dp(7),dp(7)],spacing=dp(5))
         self.chat_input=Field('نوشتن پیام…',height=dp(46)); composer.add_widget(self.chat_input)
-        composer.add_widget(ModernActionButton('📋',self.paste_into_message,height=dp(46),size_hint_x=None,width=dp(43)))
-        composer.add_widget(ModernActionButton('☺',self.open_emoji_picker,height=dp(46),size_hint_x=None,width=dp(43)))
+        composer.add_widget(ModernActionButton('چسباندن',self.paste_into_message,height=dp(46),size_hint_x=None,width=dp(76)))
         composer.add_widget(ModernActionButton('ارسال',self.send_from_chat,primary=True,height=dp(46),size_hint_x=None,width=dp(68))); root.add_widget(composer); self.chat.add_widget(root)
     def build_contacts(self):
         root=BoxLayout(orientation='vertical',padding=[dp(16),dp(12),dp(16),dp(8)],spacing=dp(8)); h=BoxLayout(size_hint_y=None,height=dp(48)); h.add_widget(Txt('مخاطبین',size=sp(22),bold=True)); h.add_widget(ModernActionButton('بازگشت',lambda *_:self.go('home'),height=dp(40),size_hint_x=None,width=dp(82))); root.add_widget(h)
@@ -764,7 +761,7 @@ class SmsApp(App):
         for item in rows:
             mid=message_id(item); selected=mid in self.spam_selected_ids
             row=RoundedPanel(orientation='vertical',size_hint_y=None,height=dp(94),padding=[dp(12),dp(8)],spacing=dp(4),bg=PALE_BLUE if selected else SURFACE)
-            row.add_widget(Txt(('☑ ' if selected else '☐ ')+str(item.get('sender') or item.get('address','')),size=sp(13),bold=True,color=PRIMARY,shorten=False))
+            row.add_widget(Txt(('[انتخاب‌شده] ' if selected else '[انتخاب] ')+str(item.get('sender') or item.get('address','')),size=sp(13),bold=True,color=PRIMARY,shorten=False))
             body=str(item.get('body','')); row.add_widget(Txt(body[:100]+('…' if len(body)>100 else ''),size=sp(12),color=INK,shorten=False)); row.add_widget(Txt(format_time(item.get('time'),True),size=sp(9),color=MUTED,shorten=False))
             row._spam_item = item; row._spam_id = mid
             row.bind(on_touch_down=self._spam_row_touch_down, on_touch_move=self._spam_row_touch_move, on_touch_up=self._spam_row_touch_up)
@@ -817,7 +814,7 @@ class SmsApp(App):
                 widget._color.rgba = PALE_BLUE
             # به‌روزرسانی متن چک‌باکس
             try:
-                widget.children[-1].text = fa(('☑ ' if ident in self.spam_selected_ids else '☐ ') + str(item.get('sender') or item.get('address','')))
+                widget.children[-1].text = fa(('[انتخاب‌شده] ' if ident in self.spam_selected_ids else '[انتخاب] ') + str(item.get('sender') or item.get('address','')))
             except Exception:
                 pass
         else:
@@ -833,19 +830,41 @@ class SmsApp(App):
         if not self.spam_selection_mode:self.spam_selected_ids.clear()
         self.refresh_spam_view()
     def delete_selected_spam(self,*_):
-        if not self.spam_selected_ids:self.spam_status.text=fa('ابتدا پیام‌ها را انتخاب کنید.');return
-        ids=set(self.spam_selected_ids)
+        selected=set(self.spam_selected_ids)
+        if not selected:
+            self.spam_status.text=fa('ابتدا پیام‌ها را انتخاب کنید.')
+            return
         with _DATA_LOCK:
-            old_messages=list(MESSAGES); old_deleted=set(DELETED_SPAM_IDS)
-            for m in MESSAGES:
-                if message_id(m) in ids:DELETED_SPAM_IDS.add(message_id(m))
+            words=[str(w).lower() for w in SPAM_KEYWORDS if w]
+            # فقط شناسه‌هایی حذف می‌شوند که هنوز واقعاً در صندوق تبلیغات هستند.
+            valid_ids={message_id(m) for m in MESSAGES
+                if is_message_spam(m,words)
+                and not is_expired_spam(m,keywords_lower=words)
+                and not is_number_blocked(m.get('sender') or m.get('address'))
+                and message_id(m) not in DELETED_SPAM_IDS
+                and message_id(m) not in DELETED_MESSAGE_IDS}
+            ids=selected.intersection(valid_ids)
+            if not ids:
+                self.spam_selected_ids.clear()
+                self.spam_status.text=fa('پیام انتخاب‌شده دیگر در صندوق تبلیغات نیست.')
+                self.refresh_spam_view()
+                return
+            old_messages=list(MESSAGES)
+            old_deleted_spam=set(DELETED_SPAM_IDS)
+            old_deleted_messages=set(DELETED_MESSAGE_IDS)
+            # دو نشانگر حذف باعث می‌شوند پیام حتی با تغییر تشخیص تبلیغاتی نیز برنگردد.
+            DELETED_SPAM_IDS.update(ids)
+            DELETED_MESSAGE_IDS.update(ids)
             MESSAGES[:]=[m for m in MESSAGES if message_id(m) not in ids]
         if not save_data():
-            with _DATA_LOCK:MESSAGES[:]=old_messages;DELETED_SPAM_IDS.clear();DELETED_SPAM_IDS.update(old_deleted)
-            self.spam_status.text=fa('ذخیره اطلاعات ناموفق بود.')
+            with _DATA_LOCK:
+                MESSAGES[:]=old_messages
+                DELETED_SPAM_IDS.clear(); DELETED_SPAM_IDS.update(old_deleted_spam)
+                DELETED_MESSAGE_IDS.clear(); DELETED_MESSAGE_IDS.update(old_deleted_messages)
+            self.spam_status.text=fa('ذخیره اطلاعات ناموفق بود؛ پیام‌ها حذف نشدند.')
         else:
-            self.spam_selected_ids.clear()
-            self.spam_status.text=fa('تغییرات ذخیره شدند.')
+            self.spam_selected_ids.difference_update(ids)
+            self.spam_status.text=fa(f'{len(ids)} پیام تبلیغاتی حذف شد.')
         self.refresh_spam_view()
     def save_spam_changes(self,*_):
         self.spam_status.text=fa('تغییرات ذخیره شدند.' if save_data() else 'ذخیره اطلاعات ناموفق بود.');self.refresh_spam_view()
@@ -982,24 +1001,16 @@ class SmsApp(App):
             self.chat_messages.add_widget(row);Clock.schedule_once(lambda dt,f=fit_label:f(),0)
         Clock.schedule_once(lambda dt:setattr(self.chat_scroll,'scroll_y',0),.08)
     def show_message_menu(self,item):
-        c=BoxLayout(orientation='vertical',spacing=dp(5),padding=dp(10));p=Popup(title='امکانات پیام',content=c,size_hint=(.84,None),height=dp(500))
-        def add(label,fn):c.add_widget(ModernActionButton(label,lambda *_:(p.dismiss(),fn()),height=dp(46)))
-        add('ارسال مجدد',lambda:self.forward_message(item));add('کپی',lambda:self.copy_message(item));add('ستاره',lambda:self.toggle_message_star(item));add('مسدود کردن شماره',lambda:self.block_number(item.get('sender') or item.get('address')));add('حذف',lambda:self.delete_message(item));add('اطلاعات',lambda:self.message_info(item));add('ویرایش',lambda:self.edit_message(item));add('بازخورد',lambda:self.feedback_message(item));p.open()
+        c=BoxLayout(orientation='vertical',spacing=dp(8),padding=dp(12))
+        p=Popup(title='مدیریت پیام',content=c,size_hint=(.84,None),height=dp(205),auto_dismiss=True)
+        c.add_widget(ModernActionButton('حذف',lambda *_:(p.dismiss(),self.delete_message(item)),height=dp(48)))
+        c.add_widget(ModernActionButton('کپی',lambda *_:(p.dismiss(),self.copy_message(item)),height=dp(48)))
+        c.add_widget(ModernActionButton('انصراف',lambda *_:p.dismiss(),height=dp(44)))
+        p.open()
     def copy_message(self,item):Clipboard.copy(str(item.get('body','')));self.set_status('متن پیام کپی شد.')
     def paste_into_message(self,*_):
         try:self.chat_input.insert_text(Clipboard.paste() or '')
         except Exception as exc:self.set_status('چسباندن متن انجام نشد: '+str(exc))
-    def open_emoji_picker(self,*_):
-        # پاپ‌آپ با ارتفاع کافی و گرید ۵ ستونه، بدون صفحه سفید
-        from kivy.uix.gridlayout import GridLayout
-        grid = GridLayout(cols=5, spacing=dp(6), padding=dp(8), size_hint_y=None)
-        grid.bind(minimum_height=grid.setter('height'))
-        for emoji in self.EMOJIS:
-            grid.add_widget(ModernActionButton(emoji, lambda *_ ,e=emoji:(self.chat_input.insert_text(e), p.dismiss()), height=dp(44)))
-        scroll = ScrollView(do_scroll_x=False, bar_width=dp(4), scroll_type=['bars','content'])
-        scroll.add_widget(grid)
-        p = Popup(title='انتخاب شکلک', content=scroll, size_hint=(.9, .6), auto_dismiss=True)
-        p.open()
     def toggle_current_block(self,*_):
         if is_number_blocked(self.current_number):self.unblock_number(self.current_number)
         else:self.block_number(self.current_number)
