@@ -1000,11 +1000,27 @@ class SmsApp(App):
         if getattr(widget,'_long_event',None):widget._long_event.cancel();widget._long_event=None
         widget._touch_uid=None;widget._touch_obj=None;widget._touch_start=None
         self.open_chat(number,name);return True
-    def show_conversation_menu(self,number):
-        c=BoxLayout(orientation='vertical',spacing=dp(8),padding=dp(12));p=Popup(title='مدیریت گفتگو',content=c,size_hint=(.86,None),height=dp(230),auto_dismiss=True)
-        c.add_widget(ModernActionButton('حذف گفت‌وگو',lambda *_:(p.dismiss(),self.hide_conversation(number)),height=dp(48)))
-        c.add_widget(ModernActionButton('تخلیه پیام‌ها',lambda *_:(p.dismiss(),self.clear_conversation(number)),height=dp(48)))
-        c.add_widget(ModernActionButton('انصراف',lambda *_:p.dismiss(),height=dp(44)));p.open()
+    def show_conversation_menu(self, number):
+        c = BoxLayout(orientation='vertical', spacing=dp(8), padding=dp(12))
+        p = Popup(title='مدیریت گفتگو', content=c, size_hint=(.86, None),
+                  height=dp(280), auto_dismiss=True)
+        c.add_widget(ModernActionButton(
+            'حذف گفتگو',
+            lambda *_: (p.dismiss(), self.hide_conversation(number)),
+            height=dp(48)))
+        c.add_widget(ModernActionButton(
+            'مسدود کردن شماره',
+            lambda *_: (p.dismiss(), self.block_number(number)),
+            height=dp(48)))
+        c.add_widget(ModernActionButton(
+            'تخلیه پیام‌ها',
+            lambda *_: (p.dismiss(), self.clear_conversation(number)),
+            height=dp(48)))
+        c.add_widget(ModernActionButton(
+            'انصراف',
+            lambda *_: p.dismiss(),
+            height=dp(44)))
+        p.open()
     def hide_conversation(self,number):
         key=canonical_address(number)
         if not key:
@@ -1072,12 +1088,22 @@ class SmsApp(App):
             else:row.add_widget(bubble);row.add_widget(Widget(size_hint_x=.18))
             self.chat_messages.add_widget(row);Clock.schedule_once(lambda dt,f=fit_label:f(),0)
         Clock.schedule_once(lambda dt:setattr(self.chat_scroll,'scroll_y',0),.08)
-    def show_message_menu(self,item):
-        c=BoxLayout(orientation='vertical',spacing=dp(8),padding=dp(12))
-        p=Popup(title='مدیریت پیام',content=c,size_hint=(.84,None),height=dp(205),auto_dismiss=True)
-        c.add_widget(ModernActionButton('حذف',lambda *_:(p.dismiss(),self.delete_message(item)),height=dp(48)))
-        c.add_widget(ModernActionButton('کپی',lambda *_:(p.dismiss(),self.copy_message(item)),height=dp(48)))
-        c.add_widget(ModernActionButton('انصراف',lambda *_:p.dismiss(),height=dp(44)))
+    def show_message_menu(self, item):
+        c = BoxLayout(orientation='vertical', spacing=dp(8), padding=dp(12))
+        p = Popup(title='مدیریت پیام', content=c, size_hint=(.84, None),
+                  height=dp(205), auto_dismiss=True)
+        c.add_widget(ModernActionButton(
+            'حذف',
+            lambda *_: (p.dismiss(), self.delete_message(item)),
+            height=dp(48)))
+        c.add_widget(ModernActionButton(
+            'کپی',
+            lambda *_: (p.dismiss(), self.copy_message(item)),
+            height=dp(48)))
+        c.add_widget(ModernActionButton(
+            'انصراف',
+            lambda *_: p.dismiss(),
+            height=dp(44)))
         p.open()
     def copy_message(self,item):Clipboard.copy(str(item.get('body','')));self.set_status('متن پیام کپی شد.')
     def paste_into_message(self,*_):
