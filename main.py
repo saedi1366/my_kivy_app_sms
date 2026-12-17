@@ -357,7 +357,7 @@ def save_data():
 ANDROID_READY=False; BroadcastReceiver=None; SmsMessage=None; PythonActivity=None; mActivity=None; android_import_error=''
 if platform=='android':
     try:
-        from android.permissions import request_permissions,Permission
+        from android.permissions import request_permissions,Permission,check_permission
         from android.broadcast import BroadcastReceiver as _BroadcastReceiver
         from jnius import autoclass
         BroadcastReceiver=_BroadcastReceiver; PythonActivity=autoclass('org.kivy.android.PythonActivity'); mActivity=PythonActivity.mActivity
@@ -1433,12 +1433,9 @@ class SmsApp(App):
         if not ANDROID_READY:
             self.set_status('اتصال اندروید آماده نشد: ' + android_import_error)
             return
-        # ابتدا نقش SMS پیش‌فرض؛ پس از تأیید کاربر، مجوزهای پیامک درخواست می‌شوند.
-        if self._is_default_sms_app():
-            self.set_status('برنامه پیامک پیش‌فرض است؛ در حال بررسی مجوزها…')
-            self._request_sms_permissions()
-        else:
-            self.request_default_sms_role()
+        # پیش‌فرض بودن اجباری نیست؛ فقط مجوزهای لازم را درخواست کن.
+        self.set_status('در حال بررسی مجوزهای پیامک…')
+        self._request_sms_permissions()
 
     def request_default_sms_role(self, *_):
         if platform != 'android' or not ANDROID_READY:
@@ -1480,27 +1477,28 @@ class SmsApp(App):
             try:grant_list=list(grants)
             except Exception:grant_list=[]
         grant_list += ([False] * max(0, len(permissions) - len(grant_list)))
-        critical = {Permission.READ_SMS, Permission.RECEIVE_SMS, Permission.SEND_SMS}
-        granted_by_permission = {
-            p: bool(g) for p, g in zip(permissions, grant_list)
-        }
-        missing_critical = critical.difference(granted_by_permission)
-        denied_critical = {
-            p for p in critical
-            if p in granted_by_permission and not granted_by_permission[p]
-        }
-        if missing_critical or denied_critical:
-            self.permission_ready = False
-            self.set_status('برای خواندن و ارسال پیامک، همه مجوزهای پیامک را فعال کنید.')
-            return
+        granted_by_permission = {p: bool(g) for p, g in zip(permissions, grant_list)}
+
+        # دریافت پیامک جدید به پیش‌فرض بودن برنامه وابسته نیست.
+        receive_ok = bool(granted_by_permission.get(Permission.RECEIVE_SMS, False))
+        read_ok = bool(granted_by_permission.get(Permission.READ_SMS, False))
         contact_ok = bool(granted_by_permission.get(Permission.READ_CONTACTS, False))
-        self.permission_ready=True
+        self.permission_ready = receive_ok
+        if not receive_ok:
+            self.set_status('برای دریافت پیامک جدید، مجوز دریافت پیامک (RECEIVE_SMS) را فعال کنید.')
+            return
+
         if contact_ok:
-            self.set_status('مجوزها تأیید شدند؛ در حال خواندن پیام‌ها و مخاطبین…')
             threading.Thread(target=self.load_contacts_android,daemon=True).start()
+        if read_ok:
+            threading.Thread(target=self.load_sms_android,daemon=True).start()
+            self.set_status('دریافت پیامک فعال شد؛ در حال بارگذاری صندوق پیامک…')
         else:
-            self.set_status('مجوز مخاطبین فعال نیست؛ پیام‌ها خوانده می‌شوند اما مخاطبین نمایش داده نمی‌شوند.')
-        threading.Thread(target=self.load_sms_android,daemon=True).start();Clock.schedule_once(lambda dt:self.start_receiver(),2);Clock.schedule_once(lambda dt:self.start_java_sms_bridge(),3)
+            self.set_status('دریافت پیامک جدید فعال شد؛ مجوز خواندن پیامک‌های قبلی داده نشده است.')
+
+        Clock.schedule_once(lambda dt:self.start_receiver(),2)
+        if self._is_default_sms_app():
+            Clock.schedule_once(lambda dt:self.start_java_sms_bridge(),3)
     def start_receiver(self):
         if not ANDROID_READY or self.receiver_started:return
         if self._is_default_sms_app():
@@ -1600,8 +1598,10 @@ class SmsApp(App):
             return True
         try:
             if not self._is_default_sms_app():
-                # تا زمانی که کاربر نقش پیش‌فرض را نپذیرفته، مجوزهای SMS را درخواست نکن.
-                if self.permission_ready:
+                # برنامه غیراپیش‌فرض هم می‌تواند با مجوز RECEIVE_SMS پیام جدید بگیرد.
+                if not self.permission_ready:
+                    self._request_sms_permissions()
+                else:
                     self.start_receiver()
                 return True
 
@@ -1612,7 +1612,12 @@ class SmsApp(App):
 
             self.set_status('پیام‌رسان، برنامه پیامک پیش‌فرض است.')
             Clock.schedule_once(lambda dt: self.start_java_sms_bridge(), .5)
-            threading.Thread(target=self.load_sms_android, daemon=True).start()
+            # خواندن صندوق فقط در صورت داشتن مجوز READ_SMS انجام می‌شود.
+            try:
+                if check_permission(Permission.READ_SMS):
+                    threading.Thread(target=self.load_sms_android, daemon=True).start()
+            except Exception:
+                pass
         except Exception as exc:
             self.set_status('خطا هنگام بازگشت به برنامه: ' + str(exc))
         return True
