@@ -390,14 +390,20 @@ class MessageBubble(RoundedPanel):
     def on_touch_down(self,touch):
         if self.collide_point(*touch.pos):
             self._cancel_hold(); self._hold_triggered=False; self._touch_uid=touch.uid; self._touch_start_pos=touch.pos; self._active_touch=touch
-            self._hold_event=Clock.schedule_once(self._fire_long_press,.65)
+            try: touch.grab(self)
+            except Exception: pass
+            self._hold_event=Clock.schedule_once(self._fire_long_press,.55)
         return super().on_touch_down(touch)
     def on_touch_move(self,touch):
         if self._touch_uid==touch.uid and self._touch_start_pos and (abs(touch.x-self._touch_start_pos[0])>dp(12) or abs(touch.y-self._touch_start_pos[1])>dp(12)):
             self._cancel_hold(); self._touch_uid=None; self._active_touch=None; self._touch_start_pos=None
         return super().on_touch_move(touch)
     def on_touch_up(self,touch):
-        if self._touch_uid==touch.uid: self._cancel_hold(); self._touch_uid=None; self._active_touch=None; self._touch_start_pos=None
+        if self._touch_uid==touch.uid:
+            self._cancel_hold(); self._touch_uid=None; self._active_touch=None; self._touch_start_pos=None
+            if getattr(touch,'grab_current',None) is self:
+                try: touch.ungrab(self)
+                except Exception: pass
         return super().on_touch_up(touch)
 
 class Txt(Label):
@@ -950,9 +956,11 @@ class SmsApp(App):
             card.bind(on_touch_up=lambda obj,t,n=conv['number'],nm=conv['name']:self._open_card(obj,t,n,nm));card.bind(on_touch_down=lambda obj,t,n=conv['number']:self._conversation_touch_down(obj,t,n));card.bind(on_touch_move=self._conversation_touch_move);self.conversation_list.add_widget(card)
     def _conversation_touch_down(self,obj,touch,number):
         if obj.collide_point(*touch.pos):
-            if hasattr(obj,'_long_event') and obj._long_event:obj._long_event.cancel()
-            obj._long_fired=False;obj._touch_start=touch.pos;obj._touch_uid=touch.uid;obj._touch_obj=touch;obj._touch_moved=False
-            obj._long_event=Clock.schedule_once(lambda dt,o=obj,n=number:self._conversation_long_press(o,n),.65)
+            if getattr(obj,'_long_event',None):obj._long_event.cancel()
+            obj._long_fired=False;obj._touch_start=touch.pos;obj._touch_uid=touch.uid;obj._touch_obj=touch;obj._touch_moved=False;obj._touch_active=True
+            try: touch.grab(obj)
+            except Exception: pass
+            obj._long_event=Clock.schedule_once(lambda dt,o=obj,n=number:self._conversation_long_press(o,n),.55)
         return False
     def _conversation_touch_move(self,obj,touch):
         start=getattr(obj,'_touch_start',None)
@@ -963,7 +971,7 @@ class SmsApp(App):
     def _conversation_long_press(self,obj,number):
         obj._long_event=None
         touch=getattr(obj,'_touch_obj',None);start=getattr(obj,'_touch_start',None)
-        if touch is None or start is None or getattr(obj,'_touch_uid',None)!=touch.uid:
+        if not getattr(obj,'_touch_active',False) or touch is None or start is None or getattr(obj,'_touch_uid',None)!=touch.uid:
             return
         if abs(touch.x-start[0])>dp(12) or abs(touch.y-start[1])>dp(12):
             obj._touch_moved=True;obj._touch_start=None
@@ -971,8 +979,12 @@ class SmsApp(App):
         obj._long_fired=True
         self.show_conversation_menu(number)
     def _open_card(self,widget,touch,number,name):
+        if getattr(touch,'grab_current',None) is widget:
+            try: touch.ungrab(widget)
+            except Exception: pass
+        widget._touch_active=False
         if not widget.collide_point(*touch.pos):return False
-        if getattr(widget,'_long_fired',False):widget._long_fired=False;widget._touch_uid=None;widget._touch_obj=None;return True
+        if getattr(widget,'_long_fired',False):widget._long_fired=False;widget._touch_uid=None;widget._touch_obj=None;widget._touch_start=None;return True
         start = getattr(widget, '_touch_start', None)
         same_touch = getattr(widget, '_touch_uid', None) == touch.uid
         moved = getattr(widget, '_touch_moved', False)
